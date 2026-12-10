@@ -13,7 +13,8 @@ class Product(models.Model):
     # sku = models.CharField(max_length=10, primary_key=True)
     title = models.CharField(max_length=255)
     description = models.TextField()
-    price = models.DecimalField(max_digits=6 , decimal_places=2)
+    slug = models.SlugField()
+    unit_price = models.DecimalField(max_digits=6 , decimal_places=2)
     inventory = models.IntegerField()
     last_update = models.DateTimeField(auto_now=True)
     collection = models.ForeignKey(Collection, on_delete=models.CASCADE)
@@ -37,6 +38,12 @@ class Customer(models.Model):
     birth_date = models.DateField(null=True)
     membership = models.CharField(max_length=1, choices=MEMBERSHIP_CHOICES, default=MEMBERSHI_BRONZE)
 
+    class Meta:
+        db_table = 'store_customer'
+        indexes = [
+            models.Index(fields=['last_name', 'first_name'])
+        ]
+
 
 class Order(models.Model):
     PAYMENT_STATUS_PENDING = 'P'
@@ -46,7 +53,7 @@ class Order(models.Model):
     PAYMENTS_STATUS_CHOICES = [
         (PAYMENT_STATUS_COMPLETED , "Completed"),
         (PAYMENT_STATUS_PENDING, "Pending"),
-        PAYMENT_STATUS_FAILED, "Failed"
+        (PAYMENT_STATUS_FAILED, "Failed")
     ]
 
     placed_at = models.DateTimeField(auto_now_add=True)
