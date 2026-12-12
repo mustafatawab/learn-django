@@ -18,10 +18,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 8. [Lesson 3: Models and migrations](#lesson-3-models-and-migrations)
 9. [A first taste of the ORM](#a-first-taste-of-the-orm)
 10. [Lesson 4: The Django ORM in depth](#lesson-4-the-django-orm-in-depth)
-11. [Seeding data (seeders)](#seeding-data-seeders)
-12. [Common errors and fixes](#common-errors-and-fixes)
-13. [Glossary](#glossary)
-14. [Checklist and roadmap](#checklist-and-roadmap)
+11. [Lesson 5: Model relationships](#lesson-5-model-relationships)
+12. [Seeding data (seeders)](#seeding-data-seeders)
+13. [Common errors and fixes](#common-errors-and-fixes)
+14. [Glossary](#glossary)
+15. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -848,6 +849,405 @@ In a template, link to it with `{% url 'tool_detail' tool.id %}`.
 
 ---
 
+## Lesson 5: Model relationships
+
+Real data is connected. A tool belongs to a category, a book has an author, an order has many items. Django has three relationship types.
+
+> The diagrams in this lesson are written in **Mermaid**, which GitHub draws automatically when you view this file. If a diagram shows up as plain code in your editor, view it on GitHub or use a Mermaid preview extension.
+
+### The three types at a glance
+
+| Type | Meaning | Example | Field |
+|---|---|---|---|
+| **One-to-many** | Many rows point to one row | Many tools belong to one category | `ForeignKey` |
+| **Many-to-many** | Many on both sides | A tool has many tags, a tag is on many tools | `ManyToManyField` |
+| **One-to-one** | Exactly one on each side | A tool has one detail page record | `OneToOneField` |
+
+**Think of a library.** A category is the *shelf label* (each book sits on one shelf). Tags are *stickers* (a book can carry many stickers, and each sticker can be on many books).
+
+### The whole picture (our example)
+
+```mermaid
+erDiagram
+    CATEGORY |o--o{ TOOL : "has many"
+    TOOL }o--o{ TAG : "has many"
+    TOOL |o--o| TOOLDETAIL : "has one"
+
+    CATEGORY {
+        int id PK
+        string name
+    }
+    TOOL {
+        int id PK
+        string name
+        int rating
+        boolean is_active
+        int category_id FK
+    }
+    TAG {
+        int id PK
+        string name
+    }
+    TOOLDETAIL {
+        int id PK
+        string website
+        int tool_id FK
+    }
+```
+
+How to read the lines: the symbols at each end tell you *how many*. `o{` means "zero or many", `|o` means "zero or one". So one category has zero or many tools, and each tool has zero or one category.
+
+### 1. ForeignKey (one-to-many)
+
+The `ForeignKey` goes on the **"many" side**. One category has many tools, so the key lives on `Tool`.
+
+```python
+from django.db import models
+
+class Category(models.Model):
+    name = models.CharField(max_length=100)
+
+    def __str__(self):
+        return self.name
+
+
+class Tool(models.Model):
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True)
+    rating = models.IntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    category = models.ForeignKey(
+        Category,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="tools",
+    )
+
+    def __str__(self):
+        return self.name
+```
+
+Define `Category` **before** `Tool`, or refer to it by string: `ForeignKey("Category", ...)`.
+
+Behind the scenes, Django adds a column called `category_id` to the tool table. That column holds the id of the category row.
+
+**What the tables look like:**
+
+`Category` table
+
+| id | name |
+|---|---|
+| 1 | Chat |
+| 2 | Video |
+
+`Tool` table
+
+| id | name | category_id |
+|---|---|---|
+| 1 | Claude | **1** |
+| 2 | ChatGPT | **1** |
+| 3 | Deepseek | **1** |
+| 4 | seedance | **2** |
+
+Each tool stores just a number that points to a row in the other table.
+
+```mermaid
+flowchart LR
+    T1["Tool: Claude<br/>category_id = 1"] --> C1["Category 1: Chat"]
+    T2["Tool: ChatGPT<br/>category_id = 1"] --> C1
+    T3["Tool: Deepseek<br/>category_id = 1"] --> C1
+    T4["Tool: seedance<br/>category_id = 2"] --> C2["Category 2: Video"]
+```
+
+**Migrating:** the tool table already has rows. A new *required* column would have no value for them, so we use `null=True` for now. Then run `makemigrations` and `migrate`.
+
+#### Going forward and going backward
+
+```mermaid
+flowchart LR
+    T["Tool"] -- "tool.category" --> C["Category"]
+    C -- "category.tools.all()" --> T
+```
+
+- **Forward** (many to one): `tool.category` gives you one category.
+- **Backward** (one to many): `category.tools.all()` gives you all its tools. The name `tools` comes from `related_name`.
+
+#### `on_delete`: what happens when the category is deleted?
+
+This argument is **required**. You choose the behavior:
+
+```mermaid
+flowchart TD
+    A["Delete a Category"] --> B{"on_delete ?"}
+    B -->|CASCADE| C["Its tools are deleted too"]
+    B -->|PROTECT| D["Deletion is refused with an error"]
+    B -->|SET_NULL| E["Tools are kept, their category becomes empty"]
+```
+
+| Option | Effect |
+|---|---|
+| `CASCADE` | Delete the tools too |
+| `PROTECT` | Refuse to delete the category while tools exist |
+| `SET_NULL` | Keep the tools, clear their category (needs `null=True`) |
+| `SET_DEFAULT` | Set a default value (needs `default=`) |
+| `DO_NOTHING` | Do nothing (can break database integrity, so avoid it) |
+
+Think about what makes sense. Deleting a *user* should usually cascade to their posts. Deleting a *category* should not wipe every tool, so `SET_NULL` or `PROTECT` fits better.
+
+#### `related_name`: the way back
+
+It names the reverse link from category to tools. Without it, Django uses the default name `tool_set` (so `category.tool_set.all()`).
+
+#### Using a ForeignKey
+
+```python
+chat = Category.objects.create(name="Chat")
+video = Category.objects.create(name="Video")
+
+# Create a tool pointing at a category
+Tool.objects.create(name="Claude", rating=5, category=chat)
+
+# Or set it later
+tool = Tool.objects.get(name="seedance")
+tool.category = video
+tool.save()
+```
+
+Going forward:
+
+```python
+tool.category           # the Category object
+tool.category.name      # "Video"
+tool.category_id        # the raw id number
+```
+
+Going backward:
+
+```python
+chat.tools.all()                          # every tool in Chat
+chat.tools.filter(rating__gte=4)          # filter within them
+chat.tools.count()
+chat.tools.create(name="Gemini")          # create a tool already linked to chat
+```
+
+#### Filtering across a relationship
+
+Use the double underscore again to reach into the other table:
+
+```python
+Tool.objects.filter(category__name="Chat")              # by category name
+Tool.objects.filter(category__name__icontains="vid")    # with a lookup
+Tool.objects.filter(category__isnull=True)              # tools with no category
+
+Category.objects.filter(tools__rating__gte=4).distinct()   # categories having a good tool
+```
+
+`distinct()` is needed in the last one, otherwise a category with three good tools would appear three times.
+
+### 2. ManyToManyField
+
+A tool can have many tags, and a tag can be on many tools. A single column cannot hold that, so Django builds a hidden **join table** (also called a through table) that lists each pair.
+
+```python
+class Tag(models.Model):
+    name = models.CharField(max_length=50)
+
+    def __str__(self):
+        return self.name
+
+
+class Tool(models.Model):
+    # ...the fields from before...
+    tags = models.ManyToManyField(Tag, blank=True, related_name="tools")
+```
+
+**What the tables look like** (the middle table is created for you):
+
+`Tool`
+
+| id | name |
+|---|---|
+| 1 | Claude |
+| 2 | ChatGPT |
+
+`Tag`
+
+| id | name |
+|---|---|
+| 1 | fast |
+| 2 | free |
+
+`Tool_tags` (the join table)
+
+| tool_id | tag_id |
+|---|---|
+| 1 | 1 |
+| 1 | 2 |
+| 2 | 1 |
+
+Read it as: Claude is tagged *fast* and *free*, ChatGPT is tagged *fast*.
+
+```mermaid
+flowchart LR
+    subgraph Tools
+        T1["Claude"]
+        T2["ChatGPT"]
+    end
+    subgraph Tags
+        G1["fast"]
+        G2["free"]
+    end
+    T1 --- G1
+    T1 --- G2
+    T2 --- G1
+```
+
+```mermaid
+erDiagram
+    TOOL ||--o{ TOOL_TAGS : "appears in"
+    TAG ||--o{ TOOL_TAGS : "appears in"
+    TOOL_TAGS {
+        int tool_id FK
+        int tag_id FK
+    }
+```
+
+Migrate, then:
+
+```python
+fast = Tag.objects.create(name="fast")
+free = Tag.objects.create(name="free")
+
+tool = Tool.objects.get(name="Claude")
+
+tool.tags.add(fast, free)       # link tags
+tool.tags.remove(free)          # unlink one
+tool.tags.set([fast])           # replace all links with exactly this list
+tool.tags.clear()               # remove all links
+
+tool.tags.all()                 # this tool's tags
+fast.tools.all()                # every tool with the "fast" tag
+Tool.objects.filter(tags__name="fast")
+```
+
+You must **save the tool first** before adding tags, because both sides need an id.
+
+### 3. OneToOneField
+
+Like a ForeignKey, but each row can only be linked **once** from each side.
+
+```python
+class ToolDetail(models.Model):
+    tool = models.OneToOneField(Tool, on_delete=models.CASCADE, related_name="detail")
+    website = models.URLField()
+```
+
+```python
+tool.detail.website
+```
+
+A common real-world use is a `Profile` model that extends the built-in `User`.
+
+### Which relationship should I use?
+
+```mermaid
+flowchart TD
+    Q["How are the two things related?"] --> A{"Can one A have many Bs?"}
+    A -->|No| O["OneToOneField"]
+    A -->|Yes| B{"Can one B have many As too?"}
+    B -->|No| F["ForeignKey on the B model"]
+    B -->|Yes| M["ManyToManyField"]
+```
+
+Examples: *Category and Tool* is a ForeignKey. *Tool and Tag* is ManyToMany. *User and Profile* is OneToOne.
+
+### Showing relationships in templates
+
+View:
+
+```python
+def tools_list(request):
+    tools = Tool.objects.filter(is_active=True)
+    return render(request, "tools.html", {"tools": tools})
+```
+
+Template:
+
+```html
+{% for tool in tools %}
+    <li>
+        {{ tool.name }}
+        {% if tool.category %}
+            ({{ tool.category.name }})
+        {% endif %}
+        {% for tag in tool.tags.all %}
+            <span>#{{ tag.name }}</span>
+        {% endfor %}
+    </li>
+{% endfor %}
+```
+
+There are **no parentheses** after `all` in templates: write `tool.tags.all`.
+
+### A performance warning: the N+1 problem
+
+The loop above runs **one query for the tools, then extra queries for each tool's category and tags**.
+
+```
+Without optimization (100 tools):
+
+  1 query   → get the 100 tools
+  100 queries → get each tool's category, one by one
+  100 queries → get each tool's tags, one by one
+  ────────────
+  ≈ 201 queries   (slow!)
+
+With select_related and prefetch_related:
+
+  1 query   → tools joined with their categories
+  1 query   → all the tags for those tools
+  ────────────
+  2 queries   (fast!)
+```
+
+The fix, which we cover properly in the next lesson:
+
+```python
+Tool.objects.select_related("category")       # for ForeignKey / OneToOne (a SQL JOIN)
+Tool.objects.prefetch_related("tags")         # for ManyToMany and reverse relations
+```
+
+If you use the Django Debug Toolbar, its SQL panel shows the number of queries, so you can watch the count drop.
+
+### Relationships cheat sheet
+
+| I want... | Code |
+|---|---|
+| Category of a tool | `tool.category` |
+| Tools of a category | `category.tools.all()` |
+| Tools filtered by category name | `Tool.objects.filter(category__name="Chat")` |
+| Add a tag | `tool.tags.add(tag)` |
+| A tool's tags | `tool.tags.all()` |
+| Tools with a tag | `Tool.objects.filter(tags__name="fast")` |
+| Avoid N+1 | `select_related` / `prefetch_related` |
+
+### Practice
+
+1. Add `Category` and the `category` ForeignKey, migrate, and assign your existing tools to two or three categories.
+2. Add `Tag` and `tags`, migrate, and tag a few tools.
+3. In the shell, write queries for:
+   - all tools in one category
+   - the category of one tool
+   - tools that have a certain tag
+   - categories with no tools (hint: `tools__isnull=True`)
+4. Show the category and tags next to each tool on your list page.
+5. Count the SQL queries (debug toolbar), then add `select_related` and `prefetch_related` and count again.
+6. Draw your own Mermaid `erDiagram` for a small project of your choice (for example, a blog with authors, posts and comments).
+
+---
+
 ## Seeding data (seeders)
 
 **Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
@@ -976,6 +1376,12 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **Model** | A Python class that describes a database table |
 | **Migration** | A file with instructions to build or change a table |
 | **ORM** | Lets you use the database with Python instead of SQL |
+| **ForeignKey** | A column that points to a row in another table (one-to-many) |
+| **Many-to-many** | A relationship where both sides can have many of the other |
+| **Join table** | The hidden middle table that stores many-to-many pairs |
+| **on_delete** | What to do with related rows when the row they point to is deleted |
+| **related_name** | The name used to go backward across a relationship |
+| **N+1 problem** | Running one extra query per row because related data was not fetched together |
 | **QuerySet** | A list-like result of an ORM query (lazy: runs only when needed) |
 | **Lookup** | A double-underscore comparison like `rating__gte=3` |
 | **Q object** | Lets you combine ORM conditions with OR and NOT |
@@ -1005,10 +1411,10 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] Basic ORM queries
 - [x] Seeding data (management commands, fixtures, Faker)
 - [x] ORM in depth: lookups, `Q` objects, ordering, slicing, create, update, delete, lazy QuerySets
+- [x] Model relationships: `ForeignKey`, `ManyToManyField`, `OneToOneField`, `on_delete`, `related_name`
 
 ### Coming next
 
-- [ ] Model relationships (`ForeignKey`, `ManyToManyField`)
 - [ ] ORM aggregation (`Count`, `Avg`) and the N+1 query problem
 - [ ] The admin panel
 - [ ] Static files (CSS, images)
