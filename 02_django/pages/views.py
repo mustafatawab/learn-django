@@ -3,7 +3,8 @@ from django.shortcuts import get_object_or_404
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework import status
-from models import Todos
+from .models import Todos
+from django.shortcuts import render
 
 def home(request):
     # return HttpResponse("This is home route")
@@ -19,7 +20,7 @@ def home(request):
     return render(request=request, template_name="pages/home.html", context=context)
 
 
-@api_view()
+@api_view(["GET"])
 def product_list(request):
     return Response("Working.....")
 
