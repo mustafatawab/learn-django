@@ -17,9 +17,10 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 7. [Lesson 2: Templates](#lesson-2-templates)
 8. [Lesson 3: Models and migrations](#lesson-3-models-and-migrations)
 9. [A first taste of the ORM](#a-first-taste-of-the-orm)
-10. [Common errors and fixes](#common-errors-and-fixes)
-11. [Glossary](#glossary)
-12. [Checklist and roadmap](#checklist-and-roadmap)
+10. [Seeding data (seeders)](#seeding-data-seeders)
+11. [Common errors and fixes](#common-errors-and-fixes)
+12. [Glossary](#glossary)
+13. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -629,6 +630,98 @@ The shell is optional. It is only a sandbox for testing queries without building
 
 ---
 
+## Seeding data (seeders)
+
+**Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
+
+### Ways to seed data in Django
+
+| Method | Best for |
+|---|---|
+| **Custom management command** | Most cases: a script you run with `python manage.py seed` |
+| **Fixtures** (JSON files) with `loaddata` / `dumpdata` | Fixed starter data like countries or categories |
+| **Data migrations** | Data the app *must* have to work, applied along with the schema |
+| **Faker / factory_boy** (third-party packages) | Large amounts of realistic fake data for testing |
+| **`manage.py shell`** | Quick one-off experiments |
+
+### Option 1: A management command (most common)
+
+Create this structure inside your app. The `__init__.py` files are required.
+
+```
+<your-app>/
+  management/
+    __init__.py
+    commands/
+      __init__.py
+      seed.py
+```
+
+`seed.py`:
+
+```python
+from django.core.management.base import BaseCommand
+from <your-app>.models import Tool
+
+class Command(BaseCommand):
+    help = "Add starter tools to the database"
+
+    def handle(self, *args, **options):
+        names = ["Claude", "ChatGPT", "Deepseek", "seedance"]
+        for name in names:
+            tool, created = Tool.objects.get_or_create(name=name)
+            if created:
+                self.stdout.write(f"Added {name}")
+        self.stdout.write(self.style.SUCCESS("Seeding done"))
+```
+
+Run it:
+
+```bash
+python manage.py seed
+```
+
+`get_or_create` only adds a row if it does not exist yet, so you can run the seeder many times without creating duplicates.
+
+### Option 2: Fixtures
+
+Export existing data to a file, and load it back later:
+
+```bash
+python manage.py dumpdata <your-app>.Tool --indent 2 > tools.json
+python manage.py loaddata tools.json
+```
+
+This is handy for sharing the same starter data across machines or teammates.
+
+### Option 3: Fake data with Faker
+
+Install it as a development-only package:
+
+```bash
+pipenv install faker --dev        # pip: pip install faker
+```
+
+```python
+from faker import Faker
+from <your-app>.models import Tool
+
+fake = Faker()
+
+for _ in range(50):
+    Tool.objects.create(name=fake.word(), description=fake.sentence())
+```
+
+Put this inside a management command to get a repeatable "fill with 50 fake rows" seeder.
+
+### Which should I use?
+
+- **Learning and testing:** a management command, with Faker if you want lots of rows.
+- **Reference data the app needs to run:** fixtures or a data migration.
+- **Never** seed fake data into a production database.
+
+---
+
 ## Common errors and fixes
 
 | Error | Usual cause | Fix |
@@ -665,6 +758,9 @@ The shell is optional. It is only a sandbox for testing queries without building
 | **Model** | A Python class that describes a database table |
 | **Migration** | A file with instructions to build or change a table |
 | **ORM** | Lets you use the database with Python instead of SQL |
+| **Seeding** | Filling the database with starter or fake data |
+| **Fixture** | A file (often JSON) holding data to load into the database |
+| **Management command** | A custom `python manage.py <name>` command you write |
 | **Database** | Where information is stored permanently |
 | **Virtual environment** | A private box of packages for one project |
 | **Package** | Code written by others that you can install |
@@ -686,6 +782,7 @@ The shell is optional. It is only a sandbox for testing queries without building
 - [x] Define models and run `makemigrations` and `migrate`
 - [x] Show database data on a page
 - [x] Basic ORM queries
+- [x] Seeding data (management commands, fixtures, Faker)
 
 ### Coming next
 
