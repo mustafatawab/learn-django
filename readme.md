@@ -1,105 +1,704 @@
-# Django
+# Learn Django, Step by Step
 
-Django is a Python framework for building web apps. It comes with database tools, user login and an admin panel built in.
+A beginner-friendly guide to **backend engineering with Django**. No experience needed. If you can read simple English and type commands, you can follow along.
 
-**The Big Picture**
+> Written while learning. Each lesson has a short explanation, the commands to run, and a practice task.
 
-1. *Model*: your data (database tables written as Python classes)
-2. *View*: The logic that handle the request.
-3. *Template*: The HTML that user sees
-4. *URLconf*: Maps each url to a view.
+---
 
-A request flows like this: *URL → View → Model (if data is needed) → Template → Response*
+## Table of Contents
 
+1. [What is a backend? (Explained like you're five)](#1-what-is-a-backend-explained-like-youre-five)
+2. [What is Django?](#2-what-is-django)
+3. [The Big Picture](#3-the-big-picture)
+4. [What happens when you open a web page?](#4-what-happens-when-you-open-a-web-page)
+5. [Package managers: pip, venv, pipx, pipenv, uv, poetry and more](#5-package-managers)
+6. [Lesson 1: Project, app, view and URL](#lesson-1-project-app-view-and-url)
+7. [Lesson 2: Templates](#lesson-2-templates)
+8. [Lesson 3: Models and migrations](#lesson-3-models-and-migrations)
+9. [A first taste of the ORM](#a-first-taste-of-the-orm)
+10. [Common errors and fixes](#common-errors-and-fixes)
+11. [Glossary](#glossary)
+12. [Checklist and roadmap](#checklist-and-roadmap)
 
-### Lesson No. 1
+---
 
-Setting Environment
+## 1. What is a backend? (Explained like you're five)
+
+Imagine a **restaurant**.
+
+- You (the customer) sit at a table and ask for food. You never walk into the kitchen.
+- The **waiter** takes your order to the kitchen.
+- The **kitchen** cooks it, using ingredients from the **pantry**.
+- The waiter brings the plate back, nicely arranged.
+
+A website works the same way:
+
+| Restaurant | Website |
+|---|---|
+| Customer | Your **browser** (Chrome, Safari...) |
+| Asking for food | Typing an address or clicking a link (a **request**) |
+| Front door and guard | The **server** and **middleware** (they check who comes in) |
+| Menu / receptionist | **URLs**, which decide where each request goes |
+| Waiter and chef | The **view**, the code that does the work |
+| Pantry / fridge | The **database** (where information is stored) |
+| Plate presentation | The **template** (how the page looks) |
+| The finished dish | The **response** (the page you see) |
+
+The **frontend** is the dining room, the part you see and touch.
+The **backend** is the kitchen and pantry, the part that works behind the scenes.
+
+**Backend engineering** is building that kitchen so it is fast, safe and organized. **Django** is a ready-made kitchen: the stoves, fridges and recipe books are already there, so you only cook your own dishes.
+
+---
+
+## 2. What is Django?
+
+**Django** is a **Python framework** for building websites and web apps.
+
+A *framework* is a box of ready-made tools. Instead of building everything from scratch, you get:
+
+- A way to **handle URLs and requests**
+- A **database layer** (the ORM), so you can talk to a database using Python
+- An **admin panel**, a free control room for managing your data
+- **User login and permissions**
+- **Security protections** against common attacks
+- A **template system** for building HTML pages
+
+Django is used by large products such as Instagram and Pinterest.
+
+---
+
+## 3. The Big Picture
+
+Django splits a website into four main parts:
+
+1. **Model**: your data. Database tables written as Python classes.
+2. **View**: the logic that handles a request.
+3. **Template**: the HTML that the user sees.
+4. **URLconf**: maps each URL to a view.
+
+(Django's own name for this is **MTV**: Model, Template, View. It is very close to the well-known MVC pattern.)
+
+A request flows like this:
+
+```
+URL  →  View  →  Model (if data is needed)  →  Template  →  Response
+```
+
+A **project** is the whole website.
+An **app** is one feature inside it (for example `blog`, `shop`, `accounts`).
+One project can have many apps.
+
+---
+
+## 4. What happens when you open a web page?
+
+When a browser asks Django for a page, the request travels through these stages:
+
+1. **Server (ASGI or WSGI)**: the front door. It receives the raw request and hands it to Django.
+2. **Request middleware**: the gatekeeper. It checks security, sessions and logins before the request goes deeper.
+3. **URL routing** (`urls.py`): finds which view should handle this address.
+4. **View** (`views.py`): runs your logic. If it needs data, it asks the **model / ORM**, which talks to the **database**. It can then fill in a **template** to build HTML.
+5. **Response middleware**: can adjust the response on the way out (headers, compression and so on).
+6. **Server → Browser**: the response is sent back and you see the page.
+
+```
+Browser → Server → Request middleware → URL routing → View ⇄ (Model ⇄ Database)
+                                                         ↓
+                                                     Template
+                                                         ↓
+Browser ← Server ← Response middleware ←──────────── Response
+```
+
+The template is not a separate stage after the view. The view calls it (through `render()`) while building the response.
+
+---
+
+## 5. Package managers
+
+### Why do we need them?
+
+Python projects use **packages**: code written by other people (like Django). A **package manager** downloads and tracks them.
+
+A **virtual environment** is a private box for one project's packages. Without it, every project on your computer shares the same packages, and versions clash. *One project, one box.*
+
+Many tools exist. They solve overlapping problems, and **any of them works with Django**. Django does not care how it was installed.
+
+### Quick comparison
+
+| Tool | What it does | Dependency file | Creates virtualenv for you? |
+|---|---|---|---|
+| **pip** | Installs packages (comes with Python) | `requirements.txt` (by hand) | No |
+| **venv** | Creates virtual environments (comes with Python) | none | Yes, that is its only job |
+| **pipx** | Installs **command-line tools** in isolation (not project dependencies) | none | Yes, one per tool |
+| **pipenv** | pip + venv in one, with a lock file | `Pipfile`, `Pipfile.lock` | Yes |
+| **poetry** | Dependencies, virtualenv, building and publishing | `pyproject.toml`, `poetry.lock` | Yes |
+| **uv** | Very fast all-in-one tool (written in Rust), also manages Python versions | `pyproject.toml`, `uv.lock` | Yes |
+| **pdm** | Modern manager built on `pyproject.toml` standards | `pyproject.toml`, `pdm.lock` | Yes |
+| **conda** | Manages Python **and** non-Python software (popular in data science) | `environment.yml` | Yes (called environments) |
+
+**Lock file**: a file that records the *exact* version of every package, so everyone gets an identical setup. Always commit it to git.
+
+### Start a Django project with each tool
+
+In every recipe the result is the same: a Django project called `config` in the current folder, with the dev server running at http://127.0.0.1:8000.
+
+#### Option A: `pip` + `venv` (built in, no extra install)
 
 ```bash
-makdir mysite && cd mysite
+mkdir mysite && cd mysite
+python -m venv venv
+
+# Activate it
+source venv/bin/activate          # macOS / Linux
+venv\Scripts\activate             # Windows
+
+pip install django
+pip freeze > requirements.txt     # save the package list
+
+django-admin startproject config .
+python manage.py runserver
+```
+
+On another machine: create a venv, activate it, then `pip install -r requirements.txt`.
+To leave the environment: `deactivate`.
+
+#### Option B: `pipx` (for tools, not project dependencies)
+
+`pipx` is made for installing **applications** you run from the terminal (like `pipenv`, `poetry` or `uv` themselves). It is **not** a place to keep your project's Django. You can use it two ways:
+
+```bash
+# 1) Install the other tools safely
+pipx install pipenv
+pipx install poetry
+
+# 2) Run Django's project starter once, without installing Django permanently
+pipx run --spec django django-admin startproject config .
+```
+
+After step 2 you still need a real environment for the project (use any option here to install Django into it).
+
+#### Option C: `pipenv` (used in this repo)
+
+```bash
+mkdir mysite && cd mysite
+pip install pipenv                # or: pipx install pipenv
+
+pipenv install django             # creates the virtualenv and the Pipfile
+pipenv shell                      # enter the environment
+
+django-admin startproject config .
+python manage.py runserver
+```
+
+Useful pipenv commands:
+
+```bash
+pipenv run python manage.py runserver   # run one command without entering the shell
+pipenv install <package>                # add a package
+pipenv uninstall <package>              # remove a package
+pipenv install                          # install everything listed in the Pipfile
+pipenv --venv                           # show where the virtualenv lives
+exit                                    # leave the pipenv shell
+```
+
+Commit both `Pipfile` and `Pipfile.lock`. You do **not** need to run `source venv/bin/activate` as well, because `pipenv shell` already activates the environment.
+
+#### Option D: `poetry`
+
+```bash
+pipx install poetry               # or follow poetry's official installer
+
+mkdir mysite && cd mysite
+poetry init --no-interaction      # creates pyproject.toml
+poetry add django                 # creates the virtualenv and installs Django
+
+poetry run django-admin startproject config .
+poetry run python manage.py runserver
+```
+
+Poetry does not activate a shell by default in recent versions, so the simplest habit is to put `poetry run` in front of commands. Commit `pyproject.toml` and `poetry.lock`.
+On another machine: `poetry install`.
+
+#### Option E: `uv`
+
+```bash
+pip install uv                    # or: pipx install uv, or the official installer script
+
+mkdir mysite && cd mysite
+uv init                           # creates pyproject.toml
+uv add django                     # creates .venv and installs Django
+
+uv run django-admin startproject config .
+uv run python manage.py runserver
+```
+
+`uv run` automatically uses the project's environment, so there is nothing to activate. Commit `pyproject.toml` and `uv.lock`.
+On another machine: `uv sync`.
+
+#### Option F: `pdm`
+
+```bash
+pipx install pdm
+
+mkdir mysite && cd mysite
+pdm init                          # answer the prompts
+pdm add django
+
+pdm run django-admin startproject config .
+pdm run python manage.py runserver
+```
+
+On another machine: `pdm install`.
+
+#### Option G: `conda`
+
+```bash
+conda create -n mysite python=3.12
+conda activate mysite
+
+pip install django                # or: conda install django
+
+mkdir mysite && cd mysite
+django-admin startproject config .
+python manage.py runserver
+```
+
+To save the environment: `conda env export > environment.yml`.
+
+### Which one should I choose?
+
+- **Brand new to Python?** Use `pip` + `venv`. It teaches the basics and is always available.
+- **Want one simple tool with a lock file?** `pipenv` (what this repo uses).
+- **Want the fastest, most modern workflow?** `uv`.
+- **Building libraries you will publish?** `poetry`.
+- **Doing data science with non-Python libraries?** `conda`.
+
+Pick one per project and stick with it. **Do not mix them in the same project.**
+
+### Git tip: what NOT to commit
+
+Create a `.gitignore` file containing at least:
+
+```
+venv/
+.venv/
+__pycache__/
+*.pyc
+db.sqlite3
+.env
+```
+
+---
+
+## Lesson 1: Project, app, view and URL
+
+### Step 1: Set up the environment
+
+Using pipenv:
+
+```bash
+mkdir mysite && cd mysite
 pip3 install pipenv
 pipenv install django
 pipenv shell
-source venv/bin/activate 
 ```
 
-Creating the project
-``` django-admin startproject <your-project> .``` 
+(Prefer another tool? See [Package managers](#5-package-managers).)
 
-Starting the Server
-``` python manage.py runserver ```
+### Step 2: Create the project
 
-A **project** is a whole website. 
-An **App** is one feature inside it. 
+```bash
+django-admin startproject <your-project> .
+```
 
-**Here is how to create an app**
-``` django-admin startapp <your-app> ```
+The dot `.` means "create it right here". You get a `manage.py` file and a folder with `settings.py`, `urls.py` and others.
 
-Register the app in `<your-project>/settings.py`
+### Step 3: Start the server
+
+```bash
+python manage.py runserver
+```
+
+Open http://127.0.0.1:8000. You should see Django's welcome page. Stop the server with `Ctrl + C`.
+
+### Step 4: Create an app
+
+A **project** is the whole website. An **app** is one feature inside it.
+
+```bash
+python manage.py startapp <your-app>
+```
+
+(Use `python manage.py startapp`, not `django-admin startapp`, so the app is created inside your project.)
+
+### Step 5: Register the app
+
+Django only knows about apps listed in `<your-project>/settings.py`:
 
 ```python
 INSTALLED_APPS = [
     # ...the existing entries stay here
     "your-app",
-]```
+]
+```
 
+### Step 6: Write a view
 
-Write a view in `<your-app>/views.py`
+A **view** is a function that takes a request and returns a response. In `<your-app>/views.py`:
+
 ```python
 from django.http import HttpResponse
 
 def say_hello(request):
-  return HttpResponse("Hello World !! ")
-
+    return HttpResponse("Hello World !!")
 ```
 
-Connect url with view. Create `<your-app>/urls.py` 
-```python
+### Step 7: Connect a URL to the view
 
+Create `<your-app>/urls.py`:
+
+```python
 from django.urls import path
 from . import views
 
 urlpatterns = [
-  path("hello/" , view.say_hello)
+    path("hello/", views.say_hello, name="hello"),
 ]
 ```
 
-Now connect `<your-app>/urls.py` with `<your-project>/urls.py`
+Note `views` (plural). `name="hello"` gives the URL a nickname you can use later in templates.
 
-Import the include() function: `from django.urls import include, path`
+### Step 8: Connect the app's URLs to the project
+
+In `<your-project>/urls.py`, import `include()` and add your app:
 
 ```python
-
 from django.contrib import admin
 from django.urls import path, include
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
-    path("your-path/" , include('<your-app>.urls'))
+    path("admin/", admin.site.urls),
+    path("your-path/", include("<your-app>.urls")),
 ]
-
 ```
 
-How to render HTML template. First write `template/hello.html`
+Now visit `http://127.0.0.1:8000/your-path/hello/`. The two paths join: `your-path/` + `hello/`.
+
+**Why two URL files?** The project file is the main reception desk. Each app has its own small desk. This keeps big projects tidy.
+
+### Practice
+
+Add an `/about/` page that shows a sentence about you.
+
+---
+
+## Lesson 2: Templates
+
+A **template** is an HTML file with holes in it. Django fills the holes with data from your view.
+
+- `{{ variable }}` prints a value
+- `{% tag %}` runs logic (conditions, loops, links)
+
+### Where templates live
+
+```
+<your-app>/
+  templates/
+    <your-app>/
+      hello.html
+```
+
+The folder is called `templates` (with an **s**). The repeated app name inside is a convention that stops two apps with the same file name from clashing.
+
+### A first template with a condition
+
+`<your-app>/templates/<your-app>/hello.html`:
+
 ```html
 {% if name %}
-<h1>Hello {{name}}</h1>
+    <h1>Hello {{ name }}</h1>
 {% else %}
-<h1> Hello to the world !! </h1>
+    <h1>Hello to the world !!</h1>
 {% endif %}
 ```
 
-Then go to the `<your-app>/views.py` and return the `render` function
+### Render it from the view
+
 ```python
-
 from django.shortcuts import render
-from django.http import HttpResponse
-
 
 def say_hello(request):
-    return render(request , 'hello.html' , {'name' : 'mustafa'})
-    # return HttpResponse("Hello World")
+    return render(request, "<your-app>/hello.html", {"name": "mustafa"})
 ```
 
+`render(request, template, context)` has three parts:
 
+1. the request
+2. the template's path
+3. the **context**, a **dictionary** of names and values
+
+**The context must be a dict.** The names (keys) are what you use inside the template. Passing a bare list will cause an error because the template would not know what to call it.
+
+### Loops
+
+View:
+
+```python
+def tools_list(request):
+    context = {"tools": ["Claude", "ChatGPT", "Deepseek", "seedance"]}
+    return render(request, "<your-app>/tools.html", context)
+```
+
+Template:
+
+```html
+<ul>
+    {% for tool in tools %}
+        <li>{{ tool }}</li>
+    {% empty %}
+        <li>Nothing here yet.</li>
+    {% endfor %}
+</ul>
+```
+
+`{% empty %}` runs when the list has no items.
+
+### Filters
+
+A filter changes a value. Use a pipe `|`:
+
+```html
+{{ name|upper }}
+{{ text|truncatewords:10 }}
+{{ created_at|date:"d M Y" }}
+{{ value|default:"N/A" }}
+{{ tools|length }}
+```
+
+### Template inheritance (do not repeat yourself)
+
+Most pages share a header and navigation. Put those in one **base** template and let the other pages extend it.
+
+`base.html` (a layout, not a page):
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+    <title>{% block title %}My Site{% endblock %}</title>
+</head>
+<body>
+    <nav>
+        <a href="{% url 'hello' %}">Hello</a> |
+        <a href="{% url 'tools' %}">Tools</a>
+    </nav>
+
+    {% block content %}{% endblock %}
+</body>
+</html>
+```
+
+A child page, `tools.html`:
+
+```html
+{% extends "base.html" %}
+
+{% block title %}Tools{% endblock %}
+
+{% block content %}
+    <h1>AI Tools</h1>
+    <ul>
+        {% for tool in tools %}
+            <li>{{ tool }}</li>
+        {% endfor %}
+    </ul>
+{% endblock %}
+```
+
+- `{% block name %}` marks a hole that child pages can fill.
+- `{% extends %}` says "start from this layout".
+- `{% url 'name' %}` builds a link from the URL's `name=`. If you change the path later, links do not break.
+
+Your view renders the **child** (`tools.html`), never the base itself.
+
+### Practice
+
+1. Create `base.html` with a navigation bar.
+2. Make two pages that extend it.
+3. Link them using `{% url %}`.
+
+---
+
+## Lesson 3: Models and migrations
+
+A **model** is a Python class that describes a **database table**.
+A **migration** is a Python file with the **instructions** for creating or changing that table.
+
+```
+models.py  →  makemigrations  →  migration file  →  migrate  →  real table
+ (design)      (write the plan)     (the plan)       (run it)    (database)
+```
+
+### Define a model
+
+`<your-app>/models.py`:
+
+```python
+from django.db import models
+
+class Tool(models.Model):
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+```
+
+- The class is the **table**. Each attribute is a **column**.
+- Django adds an `id` primary key automatically.
+- `__str__` controls how an object is shown (in the shell and admin).
+
+Common field types:
+
+| Field | Stores |
+|---|---|
+| `CharField(max_length=...)` | short text |
+| `TextField()` | long text |
+| `IntegerField()` | whole numbers |
+| `DecimalField(max_digits=..., decimal_places=...)` | exact decimals (prices) |
+| `BooleanField()` | True / False |
+| `DateTimeField()` | date and time |
+| `EmailField()` | email text |
+
+### Create and apply migrations
+
+```bash
+python manage.py makemigrations     # write the plan (creates files in migrations/)
+python manage.py migrate            # run the plan (creates or changes real tables)
+```
+
+- `makemigrations` **writes** migration files. They are plain Python, so you can open and read them.
+- `migrate` **applies** them to the database (SQLite by default, so nothing extra to install).
+- **Every time you change a model, run both commands again.**
+
+### Show database data on a page
+
+```python
+from django.shortcuts import render
+from .models import Tool
+
+def tools_list(request):
+    tools = Tool.objects.all()
+    return render(request, "<your-app>/tools.html", {"tools": tools})
+```
+
+In the template use `{{ tool.name }}` to show a column.
+
+### Practice
+
+Create a model for something you like (books, movies, recipes), add a few rows, and list them on a page.
+
+---
+
+## A first taste of the ORM
+
+**ORM** = **O**bject-**R**elational **M**apper. It lets you work with database tables using Python instead of writing SQL. Every model gets a manager called `objects`.
+
+```python
+from <your-app>.models import Tool
+
+Tool.objects.create(name="Claude")          # INSERT a row
+Tool.objects.all()                          # every row
+Tool.objects.filter(name="Claude")          # rows that match
+Tool.objects.get(id=1)                      # exactly one row (error if none or many)
+Tool.objects.count()                        # how many rows
+```
+
+You can try these quickly in the interactive shell:
+
+```bash
+python manage.py shell
+```
+
+The shell is optional. It is only a sandbox for testing queries without building a page.
+
+> The ORM goes much deeper: lookups, ordering, updating and deleting, relationships (`ForeignKey`, `ManyToManyField`), aggregation and performance. These are coming in the next lessons.
+
+---
+
+## Common errors and fixes
+
+| Error | Usual cause | Fix |
+|---|---|---|
+| `TemplateDoesNotExist` | Template in the wrong folder, or the app is not in `INSTALLED_APPS` | Check the path `<app>/templates/<app>/file.html` and register the app |
+| `ModuleNotFoundError: No module named 'django'` | Environment not activated | `pipenv shell` (or activate your tool's environment) |
+| `NameError: name 'view' is not defined` | Typo: `view` instead of `views` | Use `views.say_hello` |
+| `page not found (404)` | URL path does not match | Check both `urls.py` files and the trailing `/` |
+| `no such table` | Migrations not applied | `makemigrations` then `migrate` |
+| Changes to a model do nothing | Forgot to migrate | Run both migration commands |
+| `render()` error about context | Passed a list instead of a dict | Use `{"name": value}` |
+| Template shows nothing | Key name in the template differs from the dict key | Make them match exactly |
+| `django-admin startapp` put the app in the wrong place | Used `django-admin` instead of `manage.py` | Use `python manage.py startapp <name>` |
+
+---
+
+## Glossary
+
+| Word | Simple meaning |
+|---|---|
+| **Backend** | The behind-the-scenes part of a website (logic and data) |
+| **Frontend** | The part you see and click |
+| **Framework** | A toolbox of ready-made code |
+| **Request** | The browser asking for something |
+| **Response** | What the server sends back |
+| **Server** | A program that waits for requests and answers them |
+| **Middleware** | Checkpoints that every request and response passes through |
+| **Project** | The whole Django website |
+| **App** | One feature inside the project |
+| **View** | A function that handles a request and returns a response |
+| **URLconf** | The map from URLs to views |
+| **Template** | An HTML file with placeholders |
+| **Context** | The dictionary of data sent to a template |
+| **Model** | A Python class that describes a database table |
+| **Migration** | A file with instructions to build or change a table |
+| **ORM** | Lets you use the database with Python instead of SQL |
+| **Database** | Where information is stored permanently |
+| **Virtual environment** | A private box of packages for one project |
+| **Package** | Code written by others that you can install |
+| **Lock file** | A file that records exact package versions |
+
+---
+
+## Checklist and roadmap
+
+### Done
+
+- [x] Understand project, app, view and URLconf
+- [x] Set up an environment (pipenv) and run the server
+- [x] Create an app and register it in `INSTALLED_APPS`
+- [x] Write views and connect URLs with `include()`
+- [x] Render templates with `render()` and a context dict
+- [x] Use `{% if %}`, `{% for %}` and filters
+- [x] Template inheritance with `{% extends %}` and `{% block %}`
+- [x] Define models and run `makemigrations` and `migrate`
+- [x] Show database data on a page
+- [x] Basic ORM queries
+
+### Coming next
+
+- [ ] The Django ORM in depth (filters, ordering, update, delete)
+- [ ] Model relationships (`ForeignKey`, `ManyToManyField`)
+- [ ] The admin panel
+- [ ] Static files (CSS, images)
+- [ ] Forms
+- [ ] User login and registration
+- [ ] A complete mini project (blog or to-do app)
+- [ ] REST APIs
+- [ ] Deployment
+
+---
+
+Found a mistake or want to add something? Open an issue or a pull request.
