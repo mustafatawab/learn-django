@@ -17,10 +17,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 7. [Lesson 2: Templates](#lesson-2-templates)
 8. [Lesson 3: Models and migrations](#lesson-3-models-and-migrations)
 9. [A first taste of the ORM](#a-first-taste-of-the-orm)
-10. [Seeding data (seeders)](#seeding-data-seeders)
-11. [Common errors and fixes](#common-errors-and-fixes)
-12. [Glossary](#glossary)
-13. [Checklist and roadmap](#checklist-and-roadmap)
+10. [Lesson 4: The Django ORM in depth](#lesson-4-the-django-orm-in-depth)
+11. [Seeding data (seeders)](#seeding-data-seeders)
+12. [Common errors and fixes](#common-errors-and-fixes)
+13. [Glossary](#glossary)
+14. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -626,7 +627,224 @@ python manage.py shell
 
 The shell is optional. It is only a sandbox for testing queries without building a page.
 
-> The ORM goes much deeper: lookups, ordering, updating and deleting, relationships (`ForeignKey`, `ManyToManyField`), aggregation and performance. These are coming in the next lessons.
+> Lesson 4 goes much deeper into the ORM. Relationships (`ForeignKey`, `ManyToManyField`), aggregation and performance come in later lessons.
+
+---
+
+## Lesson 4: The Django ORM in depth
+
+The **ORM** lets you read and change the database with Python. You write `Tool.objects.filter(...)`, and Django turns it into SQL for you.
+
+Every model has a manager, `objects`. Every query starts there. Most queries return a **QuerySet**: a list-like object holding the matching rows.
+
+### Step 0: Add two fields to practice with
+
+So we have numbers and booleans to filter on, update the model:
+
+```python
+class Tool(models.Model):
+    name = models.CharField(max_length=100)
+    description = models.TextField(blank=True)
+    rating = models.IntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+```
+
+Then run `makemigrations` and `migrate`. The `default=` matters: existing rows need a value for the new columns.
+
+Practicing in the shell (`python manage.py shell`) gives instant feedback. You can also put queries in a view.
+
+### Reading data
+
+```python
+Tool.objects.all()                       # every row
+Tool.objects.get(id=1)                   # exactly one row
+Tool.objects.first()                     # first row, or None
+Tool.objects.last()                      # last row, or None
+Tool.objects.count()                     # how many rows
+Tool.objects.filter(rating=5).exists()   # True / False
+```
+
+**`get()` is strict.** It raises `Tool.DoesNotExist` if nothing matches, and `MultipleObjectsReturned` if more than one does. In a view, `get_object_or_404(Tool, id=1)` (from `django.shortcuts`) turns the missing case into a proper 404 page.
+
+### Filtering with lookups
+
+Use two underscores to say *how* to compare:
+
+```python
+Tool.objects.filter(name="Claude")             # exact match
+Tool.objects.filter(name__iexact="claude")     # exact, ignoring case
+Tool.objects.filter(name__icontains="gpt")     # contains, ignoring case
+Tool.objects.filter(name__startswith="C")      # starts with
+Tool.objects.filter(rating__gt=3)              # greater than
+Tool.objects.filter(rating__gte=3)             # greater than or equal
+Tool.objects.filter(rating__lt=3)              # less than
+Tool.objects.filter(rating__range=(2, 4))      # between 2 and 4
+Tool.objects.filter(id__in=[1, 2, 3])          # in a list
+Tool.objects.filter(description__isnull=True)  # is NULL
+Tool.objects.exclude(is_active=False)          # everything except these
+```
+
+### Combining conditions
+
+**AND**: put several conditions in one call, or chain calls:
+
+```python
+Tool.objects.filter(is_active=True, rating__gte=4)
+Tool.objects.filter(is_active=True).filter(rating__gte=4)   # same result
+```
+
+**OR** and **NOT** need `Q` objects:
+
+```python
+from django.db.models import Q
+
+Tool.objects.filter(Q(name__icontains="cl") | Q(rating__gte=5))   # OR
+Tool.objects.filter(~Q(is_active=False))                          # NOT
+Tool.objects.filter(Q(is_active=True) & Q(rating__gt=2))          # AND
+```
+
+### Ordering and slicing
+
+```python
+Tool.objects.order_by("name")                  # A to Z
+Tool.objects.order_by("-created_at")           # newest first (minus = descending)
+Tool.objects.order_by("-rating", "name")       # by rating, then by name
+Tool.objects.order_by("-rating")[:3]           # top 3 (becomes SQL LIMIT)
+Tool.objects.all()[5:10]                       # rows 6 to 10
+```
+
+Negative indexing (`[-1]`) is not supported on QuerySets. Reverse the order and take `[0]`, or use `.last()`.
+
+### Creating
+
+```python
+# Way 1: create in one step
+Tool.objects.create(name="Gemini", rating=4)
+
+# Way 2: build, then save
+tool = Tool(name="Perplexity", rating=3)
+tool.save()
+
+# Many at once (one query, much faster)
+Tool.objects.bulk_create([
+    Tool(name="A"),
+    Tool(name="B"),
+])
+
+# Create only if it does not exist
+tool, created = Tool.objects.get_or_create(name="Claude", defaults={"rating": 5})
+```
+
+### Updating
+
+```python
+# One object: change it, then save
+tool = Tool.objects.get(name="Claude")
+tool.rating = 5
+tool.save()
+
+# Many rows in one query
+Tool.objects.filter(rating=0).update(is_active=False)    # returns how many rows changed
+```
+
+`save()` works on one object and runs model logic. `update()` goes straight to the database for many rows and skips `save()`.
+
+### Deleting
+
+```python
+tool = Tool.objects.get(id=1)
+tool.delete()
+
+Tool.objects.filter(is_active=False).delete()   # delete many
+```
+
+Be careful: `Tool.objects.all().delete()` empties the whole table.
+
+### QuerySets are lazy
+
+This is one of the most important ideas in the ORM:
+
+```python
+qs = Tool.objects.filter(is_active=True)   # no database query yet
+qs = qs.order_by("-rating")                # still none
+qs = qs[:5]                                # still none
+
+for tool in qs:                            # NOW the query runs, once
+    print(tool.name)
+```
+
+Django builds the query step by step and only hits the database when it needs the results: looping, `list(qs)`, `len(qs)`, printing, or showing it in a template. So `filter().order_by()[:5]` becomes **one** SQL query, not three.
+
+To see the SQL Django will run:
+
+```python
+print(Tool.objects.filter(rating__gt=3).query)
+```
+
+### Getting less than the whole object
+
+```python
+Tool.objects.values("name", "rating")        # list of dicts
+Tool.objects.values_list("name", flat=True)  # plain list of names
+```
+
+Use these when you only need a few columns, not full model objects.
+
+### Using the ORM in views
+
+```python
+from django.shortcuts import render, get_object_or_404
+from .models import Tool
+
+def tools_list(request):
+    tools = Tool.objects.filter(is_active=True).order_by("-rating")
+    return render(request, "tools.html", {"tools": tools})
+
+def tool_detail(request, tool_id):
+    tool = get_object_or_404(Tool, id=tool_id)
+    return render(request, "tool_detail.html", {"tool": tool})
+```
+
+For the detail page, add a URL that captures the id from the address:
+
+```python
+path("tools/<int:tool_id>/", views.tool_detail, name="tool_detail"),
+```
+
+In a template, link to it with `{% url 'tool_detail' tool.id %}`.
+
+### ORM cheat sheet
+
+| I want to... | Code |
+|---|---|
+| All rows | `.all()` |
+| One row | `.get(id=1)` |
+| Matching rows | `.filter(...)` |
+| Everything except | `.exclude(...)` |
+| Sort | `.order_by("-field")` |
+| First N | `[:N]` |
+| Count | `.count()` |
+| Exists? | `.exists()` |
+| Add | `.create(...)` |
+| Change | `obj.save()` or `.update(...)` |
+| Remove | `.delete()` |
+| OR / NOT | `Q(...) \| Q(...)`, `~Q(...)` |
+
+### Practice
+
+1. Add `rating` and `is_active`, migrate, and add 8 to 10 tools with different values.
+2. In the shell, write queries for:
+   - active tools with a rating of 4 or more
+   - tools whose name contains "a" (ignoring case)
+   - the 3 newest tools
+   - tools that are inactive **or** have rating 0
+3. Turn two of those into pages that list the results.
+4. Print one query's SQL with `.query` and read it.
+5. Build the detail page above, with a link from each tool in the list.
 
 ---
 
@@ -758,6 +976,9 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **Model** | A Python class that describes a database table |
 | **Migration** | A file with instructions to build or change a table |
 | **ORM** | Lets you use the database with Python instead of SQL |
+| **QuerySet** | A list-like result of an ORM query (lazy: runs only when needed) |
+| **Lookup** | A double-underscore comparison like `rating__gte=3` |
+| **Q object** | Lets you combine ORM conditions with OR and NOT |
 | **Seeding** | Filling the database with starter or fake data |
 | **Fixture** | A file (often JSON) holding data to load into the database |
 | **Management command** | A custom `python manage.py <name>` command you write |
@@ -783,11 +1004,12 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] Show database data on a page
 - [x] Basic ORM queries
 - [x] Seeding data (management commands, fixtures, Faker)
+- [x] ORM in depth: lookups, `Q` objects, ordering, slicing, create, update, delete, lazy QuerySets
 
 ### Coming next
 
-- [ ] The Django ORM in depth (filters, ordering, update, delete)
 - [ ] Model relationships (`ForeignKey`, `ManyToManyField`)
+- [ ] ORM aggregation (`Count`, `Avg`) and the N+1 query problem
 - [ ] The admin panel
 - [ ] Static files (CSS, images)
 - [ ] Forms
