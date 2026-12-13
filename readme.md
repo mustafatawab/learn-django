@@ -22,10 +22,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 12. [Lesson 6: Aggregation and fixing slow queries](#lesson-6-aggregation-and-fixing-slow-queries)
 13. [Lesson 7: The admin panel](#lesson-7-the-admin-panel)
 14. [Lesson 8: APIs explained, every type](#lesson-8-apis-explained-every-type)
-15. [Seeding data (seeders)](#seeding-data-seeders)
-16. [Common errors and fixes](#common-errors-and-fixes)
-17. [Glossary](#glossary)
-18. [Checklist and roadmap](#checklist-and-roadmap)
+15. [Lesson 9: Building REST APIs with Django REST Framework](#lesson-9-building-rest-apis-with-django-rest-framework)
+16. [Seeding data (seeders)](#seeding-data-seeders)
+17. [Common errors and fixes](#common-errors-and-fixes)
+18. [Glossary](#glossary)
+19. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -2634,6 +2635,453 @@ That is Lesson 9.
 
 ---
 
+## Lesson 9: Building REST APIs with Django REST Framework
+
+In Lesson 8 you hand-wrote `JsonResponse` views. That works, but you would have to write validation, error handling, methods, pagination and permissions yourself. **Django REST Framework (DRF)** gives you all of these ready-made.
+
+> **Version note:** DRF releases follow Django's releases. At the time of writing, the DRF 3.16 announcement lists support for Django 5.1 and the 5.2 LTS, with a minimum of Django 4.2. If you use a newer Django, check DRF's release notes for the supported versions.
+
+### Install and register
+
+```bash
+pipenv install djangorestframework
+```
+
+(pip: `pip install djangorestframework`. uv: `uv add djangorestframework`. See [Package managers](#5-package-managers).)
+
+In `settings.py`:
+
+```python
+INSTALLED_APPS = [
+    # ...
+    "rest_framework",
+    "playground",
+]
+```
+
+### How a DRF request flows
+
+```mermaid
+sequenceDiagram
+    participant C as Client (React app)
+    participant R as Router and URLs
+    participant V as ViewSet
+    participant S as Serializer
+    participant DB as Database
+    Note over C,DB: GET /api/tools/ (list)
+    C->>R: GET /api/tools/
+    R->>V: call the list action
+    V->>DB: query the Tool table
+    DB-->>V: Tool objects
+    V->>S: serialize the objects
+    S-->>V: Python dicts
+    V-->>C: 200 OK, JSON list
+    Note over C,DB: POST /api/tools/ (create)
+    C->>R: POST /api/tools/ with JSON body
+    R->>V: call the create action
+    V->>S: validate the JSON
+    S-->>V: valid data (or errors)
+    V->>DB: INSERT the new row
+    V-->>C: 201 Created, JSON object
+```
+
+The new piece is the **serializer**. It sits between your models and JSON and does three jobs:
+
+```mermaid
+flowchart LR
+    M["Model object<br/>Tool"] -->|"1. Serialize"| D["Python dict"]
+    D --> J["JSON<br/>sent to the client"]
+    J2["JSON<br/>from the client"] -->|"2. Deserialize"| D2["Python dict"]
+    D2 -->|"3. Validate"| OK{"Valid?"}
+    OK -->|Yes| SAVE["save() creates or updates the model"]
+    OK -->|No| ERR["400 Bad Request with errors"]
+```
+
+---
+
+### Serializers
+
+Create `<your-app>/serializers.py`:
+
+```python
+from rest_framework import serializers
+from .models import Category, Tool, Tag
+
+
+class CategorySerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Category
+        fields = ["id", "name"]
+
+
+class TagSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Tag
+        fields = ["id", "name"]
+
+
+class ToolSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Tool
+        fields = ["id", "name", "description", "rating", "is_active",
+                  "category", "tags", "created_at"]
+        read_only_fields = ["created_at"]
+
+    def validate_rating(self, value):
+        if not 0 <= value <= 5:
+            raise serializers.ValidationError("Rating must be between 0 and 5.")
+        return value
+```
+
+- `ModelSerializer` builds the fields from your model automatically.
+- List `fields` **explicitly**. `fields = "__all__"` can leak columns you add later.
+- By default a ForeignKey shows as the **id** (`"category": 1`) and a ManyToMany as a list of ids (`"tags": [1, 2]`).
+- `validate_<field>(self, value)` runs a custom check on one field. A `validate(self, data)` method checks across several fields.
+- `read_only_fields` are sent out but ignored on input.
+
+**How validation runs:**
+
+```mermaid
+flowchart TD
+    A["serializer.is_valid()"] --> B{"Field types and<br/>required fields OK?"}
+    B -->|No| E["errors dictionary"]
+    B -->|Yes| C{"validate_field methods pass?"}
+    C -->|No| E
+    C -->|Yes| D{"validate method<br/>(whole object) passes?"}
+    D -->|No| E
+    D -->|Yes| OK["valid: serializer.validated_data"]
+    OK --> S["serializer.save()"]
+    E --> R["400 Bad Request"]
+```
+
+#### Try it in the shell
+
+```python
+from playground.models import Tool
+from playground.serializers import ToolSerializer
+
+tool = Tool.objects.first()
+ToolSerializer(tool).data                            # one object to a dict
+ToolSerializer(Tool.objects.all(), many=True).data   # many objects to a list
+
+s = ToolSerializer(data={"name": "Gemini", "rating": 9})
+s.is_valid()        # False
+s.errors            # {'rating': ['Rating must be between 0 and 5.']}
+
+s = ToolSerializer(data={"name": "Gemini", "rating": 4})
+s.is_valid()        # True
+s.save()            # creates the row
+```
+
+#### Showing the category's name instead of an id
+
+Use a **nested** serializer for output, and a separate field for input:
+
+```python
+class ToolSerializer(serializers.ModelSerializer):
+    category = CategorySerializer(read_only=True)
+    category_id = serializers.PrimaryKeyRelatedField(
+        queryset=Category.objects.all(),
+        source="category",
+        write_only=True,
+        required=False,
+        allow_null=True,
+    )
+
+    class Meta:
+        model = Tool
+        fields = ["id", "name", "description", "rating", "is_active",
+                  "category", "category_id", "tags", "created_at"]
+        read_only_fields = ["created_at"]
+```
+
+```mermaid
+flowchart LR
+    IN["Request body<br/>category_id: 1"] --> SER["ToolSerializer"]
+    SER --> DB[("Tool row<br/>category = Chat")]
+    DB --> SER2["ToolSerializer"]
+    SER2 --> OUT["Response body<br/>category: id 1, name Chat"]
+```
+
+Reads give `"category": {"id": 1, "name": "Chat"}`, and writes send `"category_id": 1`.
+
+---
+
+### Views, from most code to least
+
+#### Level 1: `@api_view` functions (the manual version)
+
+```python
+from django.shortcuts import get_object_or_404
+from rest_framework import status
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from .models import Tool
+from .serializers import ToolSerializer
+
+
+@api_view(["GET", "POST"])
+def tool_list(request):
+    if request.method == "GET":
+        tools = Tool.objects.select_related("category").prefetch_related("tags")
+        return Response(ToolSerializer(tools, many=True).data)
+
+    serializer = ToolSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)      # sends a 400 with errors if invalid
+    serializer.save()
+    return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+def tool_detail(request, pk):
+    tool = get_object_or_404(Tool, pk=pk)          # DRF turns this into a JSON 404
+
+    if request.method == "GET":
+        return Response(ToolSerializer(tool).data)
+
+    if request.method in ("PUT", "PATCH"):
+        serializer = ToolSerializer(tool, data=request.data, partial=(request.method == "PATCH"))
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    tool.delete()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+```
+
+- `request.data` is the parsed JSON body.
+- `Response` is rendered as JSON for apps, or as a browsable HTML page in a browser.
+- PUT vs PATCH from Lesson 8 shows up as `partial=True`, which means "only validate the fields that were sent".
+
+#### Level 2: generic views
+
+DRF has ready-made views for the common patterns:
+
+```python
+from rest_framework import generics
+
+class ToolList(generics.ListCreateAPIView):
+    queryset = Tool.objects.select_related("category").prefetch_related("tags")
+    serializer_class = ToolSerializer
+
+class ToolDetail(generics.RetrieveUpdateDestroyAPIView):
+    queryset = Tool.objects.all()
+    serializer_class = ToolSerializer
+```
+
+```python
+path("tools/", views.ToolList.as_view()),
+path("tools/<int:pk>/", views.ToolDetail.as_view()),
+```
+
+#### Level 3: ViewSets and routers
+
+A **ViewSet** bundles all the actions for one resource. A **router** generates the URLs.
+
+`views.py`:
+
+```python
+from django.db.models import Count
+from rest_framework import viewsets
+from .models import Category, Tool, Tag
+from .serializers import CategorySerializer, ToolSerializer, TagSerializer
+
+
+class CategoryViewSet(viewsets.ModelViewSet):
+    queryset = Category.objects.annotate(tool_count=Count("tools"))
+    serializer_class = CategorySerializer
+
+
+class ToolViewSet(viewsets.ModelViewSet):
+    queryset = Tool.objects.select_related("category").prefetch_related("tags")
+    serializer_class = ToolSerializer
+
+
+class TagViewSet(viewsets.ModelViewSet):
+    queryset = Tag.objects.all()
+    serializer_class = TagSerializer
+```
+
+To show the annotated count (from Lesson 6), add a field to `CategorySerializer`:
+
+```python
+class CategorySerializer(serializers.ModelSerializer):
+    tool_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Category
+        fields = ["id", "name", "tool_count"]
+```
+
+The app's `urls.py`:
+
+```python
+from django.urls import path, include
+from rest_framework.routers import DefaultRouter
+from . import views
+
+router = DefaultRouter()
+router.register("categories", views.CategoryViewSet)
+router.register("tools", views.ToolViewSet)
+router.register("tags", views.TagViewSet)
+
+urlpatterns = [
+    # ...your existing paths...
+    path("api/", include(router.urls)),
+]
+```
+
+```mermaid
+flowchart TD
+    REG["router.register('tools', ToolViewSet)"] --> L["/api/tools/"]
+    REG --> D["/api/tools/id/"]
+    L --> L1["GET: list"]
+    L --> L2["POST: create"]
+    D --> D1["GET: retrieve"]
+    D --> D2["PUT: update"]
+    D --> D3["PATCH: partial_update"]
+    D --> D4["DELETE: destroy"]
+```
+
+The router creates **all of this** for each resource:
+
+| Method | URL | ViewSet action | Status |
+|---|---|---|---|
+| GET | `/api/tools/` | list | 200 |
+| POST | `/api/tools/` | create | 201 |
+| GET | `/api/tools/1/` | retrieve | 200 or 404 |
+| PUT | `/api/tools/1/` | update | 200 |
+| PATCH | `/api/tools/1/` | partial_update | 200 |
+| DELETE | `/api/tools/1/` | destroy | 204 |
+
+That is the full REST table from Lesson 8, built from about 15 lines.
+
+**What is inside a `ModelViewSet`?** It is a bundle of small building blocks called **mixins**. Each mixin adds one action, so you can combine only the ones you need:
+
+```mermaid
+flowchart TD
+    G["GenericViewSet<br/>(queryset, serializer, routing)"] --> MVS["ModelViewSet"]
+    LM["ListModelMixin<br/>list"] --> MVS
+    CM["CreateModelMixin<br/>create"] --> MVS
+    RM["RetrieveModelMixin<br/>retrieve"] --> MVS
+    UM["UpdateModelMixin<br/>update and partial_update"] --> MVS
+    DM["DestroyModelMixin<br/>destroy"] --> MVS
+```
+
+For a read-only API (list and retrieve only), use `ReadOnlyModelViewSet`.
+
+#### The three levels compared
+
+```mermaid
+flowchart LR
+    A["@api_view functions<br/>most code, full control"] --> B["Generic views<br/>less code"]
+    B --> C["ModelViewSet + router<br/>least code"]
+```
+
+| Level | Code | Use it when |
+|---|---|---|
+| `@api_view` functions | Most | You need a custom, unusual endpoint |
+| Generic views | Less | You want some control over each URL |
+| `ModelViewSet` + router | Least | You need standard CRUD |
+
+---
+
+### The browsable API
+
+Run the server and open `http://127.0.0.1:8000/<your-path>/api/` in the browser. DRF shows a clickable page with every endpoint, and you can send GET, POST and PUT right from the page. A browser asking for HTML gets that page, while a frontend app asking for JSON gets JSON from the same URL.
+
+### Testing with curl
+
+```bash
+# list
+curl -i http://127.0.0.1:8000/<your-path>/api/tools/
+
+# create
+curl -i -X POST http://127.0.0.1:8000/<your-path>/api/tools/ \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Gemini", "rating": 4, "category_id": 1}'
+
+# partial update
+curl -i -X PATCH http://127.0.0.1:8000/<your-path>/api/tools/5/ \
+     -H "Content-Type: application/json" \
+     -d '{"rating": 5}'
+
+# delete
+curl -i -X DELETE http://127.0.0.1:8000/<your-path>/api/tools/5/
+```
+
+A bad request returns `400` with useful errors:
+
+```json
+{"rating": ["Rating must be between 0 and 5."]}
+```
+
+A missing id returns `404` with `{"detail": "No Tool matches the given query."}`. You get both for free.
+
+### Extra routes with `@action`
+
+For something outside plain CRUD, such as `GET /api/categories/1/tools/`:
+
+```python
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+class CategoryViewSet(viewsets.ModelViewSet):
+    queryset = Category.objects.annotate(tool_count=Count("tools"))
+    serializer_class = CategorySerializer
+
+    @action(detail=True, methods=["get"])
+    def tools(self, request, pk=None):
+        category = self.get_object()
+        serializer = ToolSerializer(category.tools.all(), many=True)
+        return Response(serializer.data)
+```
+
+`detail=True` means it works on one object (`/categories/1/tools/`). `detail=False` means it works on the whole collection.
+
+### An important warning
+
+DRF's **default permission is "allow anyone"**. Right now anybody can create, edit and delete your tools. That is fine on your laptop, but never deploy it like this. As a quick safety net, put this in `settings.py`:
+
+```python
+REST_FRAMEWORK = {
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticatedOrReadOnly",
+    ],
+}
+```
+
+Anyone can read, but only logged-in users can write. If you log in through the admin first, the browsable API will work with that session. Proper authentication, tokens and permissions are covered in the next lesson.
+
+### DRF cheat sheet
+
+| I want... | Code |
+|---|---|
+| Model to JSON | `ModelSerializer` with `Meta.fields` |
+| Many objects | `Serializer(qs, many=True)` |
+| Validate and save | `is_valid(raise_exception=True)` then `save()` |
+| One-field check | `validate_<field>(self, value)` |
+| Partial update | `partial=True` |
+| Full CRUD in a few lines | `ModelViewSet` + `DefaultRouter` |
+| Read-only API | `ReadOnlyModelViewSet` |
+| Extra endpoint | `@action(detail=True)` |
+| Avoid N+1 | `select_related` / `prefetch_related` in `queryset` |
+
+### Practice
+
+1. Install DRF and register it in `INSTALLED_APPS`.
+2. Write serializers for `Category`, `Tag` and `Tool`, including the rating validation.
+3. Test them in the shell: serialize, fail validation, then save.
+4. Build the `ToolViewSet` and `CategoryViewSet` with a router.
+5. Use the browsable API to create, edit and delete a tool.
+6. Run every `curl` command above and check the status codes: `201`, `400`, `404`, `204`.
+7. Switch the output to show the nested category, and send `category_id` when creating.
+8. Check the SQL panel in the debug toolbar: how many queries does the tool list take with and without `select_related`?
+9. Add the `tools` action to `CategoryViewSet`.
+10. Draw a Mermaid sequence diagram of a `PATCH /api/tools/1/` request through the router, viewset, serializer and database.
+
+---
+
 ## Seeding data (seeders)
 
 **Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
@@ -2749,6 +3197,11 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | `TypeError: In order to allow non-dict objects to be serialized set the safe parameter to False` | `JsonResponse` was given a list | Use `JsonResponse(data, safe=False)` |
 | CORS error in the browser console | The API did not allow the frontend's origin | Configure `django-cors-headers` with the allowed origins |
 | `401` vs `403` confusion | They mean different things | `401` = not authenticated, `403` = not allowed |
+| `No module named 'rest_framework'` | DRF is not installed in the active environment, or not in `INSTALLED_APPS` | Install it (`pipenv install djangorestframework`) and add `"rest_framework"` |
+| `400` with `"This field is required."` | A required field is missing from the JSON body | Send the field, or make it optional or give it a default |
+| `AttributeError` saying a serializer field might be named incorrectly | A field name in the serializer does not match the model | Fix the field name or the `source=` |
+| The category is ignored on create | The nested `category` is read-only | Send `category_id` instead |
+| Anyone can edit the API | DRF's default permission allows everyone | Set `DEFAULT_PERMISSION_CLASSES` (see Lesson 9 and the next lesson) |
 
 ---
 
@@ -2778,6 +3231,12 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **on_delete** | What to do with related rows when the row they point to is deleted |
 | **related_name** | The name used to go backward across a relationship |
 | **N+1 problem** | Running one extra query per row because related data was not fetched together |
+| **DRF (Django REST Framework)** | A toolkit for building web APIs in Django |
+| **Serializer** | Converts model objects to JSON and back, and validates incoming data |
+| **ViewSet** | A class that groups all the actions (list, create, retrieve...) for one resource |
+| **Router** | Generates the URLs for a ViewSet automatically |
+| **Mixin** | A small building block that adds one behavior (like `create`) to a view |
+| **Browsable API** | DRF's clickable HTML page for exploring and testing endpoints |
 | **API** | A contract that lets one piece of software ask another to do things |
 | **HTTP / HTTPS** | The rules for web messages (HTTPS adds encryption) |
 | **Endpoint** | One URL of an API, such as `/api/tools/` |
@@ -2844,10 +3303,10 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] The admin panel: superuser, `ModelAdmin`, filters, search, inlines, actions, permissions
 - [x] APIs explained: HTTP, REST, SOAP, GraphQL, gRPC, WebSocket, SSE, webhooks, RPC, authentication, CORS, versioning
 - [x] A first JSON API with `JsonResponse`
+- [x] REST APIs with Django REST Framework: serializers, validation, `@api_view`, generic views, `ModelViewSet`, routers, `@action`
 
 ### Coming next
 
-- [ ] Building REST APIs with Django REST Framework (serializers, views, viewsets, routers)
 - [ ] API authentication (sessions, tokens, JWT) and permissions
 - [ ] Pagination, filtering, searching and API documentation
 - [ ] CORS and connecting a React / Next.js frontend
