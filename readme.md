@@ -20,10 +20,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 10. [Lesson 4: The Django ORM in depth](#lesson-4-the-django-orm-in-depth)
 11. [Lesson 5: Model relationships](#lesson-5-model-relationships)
 12. [Lesson 6: Aggregation and fixing slow queries](#lesson-6-aggregation-and-fixing-slow-queries)
-13. [Seeding data (seeders)](#seeding-data-seeders)
-14. [Common errors and fixes](#common-errors-and-fixes)
-15. [Glossary](#glossary)
-16. [Checklist and roadmap](#checklist-and-roadmap)
+13. [Lesson 7: The admin panel](#lesson-7-the-admin-panel)
+14. [Seeding data (seeders)](#seeding-data-seeders)
+15. [Common errors and fixes](#common-errors-and-fixes)
+16. [Glossary](#glossary)
+17. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -1562,6 +1563,280 @@ One exception: if you will loop over the rows anyway, `len(qs)` is fine because 
 
 ---
 
+## Lesson 7: The admin panel
+
+Django ships with a **ready-made control room** for your data. Register a model and Django builds pages to list, search, add, edit and delete its rows. You write almost no code.
+
+```mermaid
+flowchart LR
+    M["models.py<br/>your tables"] --> R["admin.py<br/>register the model"]
+    R --> A["/admin/<br/>Django builds the pages"]
+    A --> L["List page"]
+    A --> AD["Add page"]
+    A --> E["Edit page"]
+    A --> D["Delete page"]
+```
+
+The admin is meant for **you and your staff**, not for ordinary visitors. Public pages (or your React / Next.js frontend) still need your own views or API.
+
+### Check it is switched on
+
+A new project already has these:
+
+- `"django.contrib.admin"` in `INSTALLED_APPS`
+- `path("admin/", admin.site.urls)` in `config/urls.py`
+
+### Create your admin account (a superuser)
+
+Make sure you have migrated (the user tables come from Django's built-in apps), then:
+
+```bash
+python manage.py migrate
+python manage.py createsuperuser
+```
+
+It asks for a username, an optional email and a password. The password stays invisible while you type. Then run the server, open http://127.0.0.1:8000/admin/ and log in.
+
+You will see **Users** and **Groups** already. Your own models appear only after you register them.
+
+### Register your models
+
+Open `<your-app>/admin.py`. The simplest version:
+
+```python
+from django.contrib import admin
+from .models import Category, Tool, Tag
+
+admin.site.register(Category)
+admin.site.register(Tool)
+admin.site.register(Tag)
+```
+
+Refresh the admin and your app appears with all three models. Add a category and a tool from the browser. The row text you see comes from your `__str__` method, which is why we added it earlier.
+
+### Customize with a `ModelAdmin`
+
+A `ModelAdmin` class makes the admin much nicer. Use the `@admin.register` decorator instead of `admin.site.register`:
+
+```python
+@admin.register(Tool)
+class ToolAdmin(admin.ModelAdmin):
+    list_display = ["name", "category", "rating", "is_active", "created_at"]
+    list_filter = ["is_active", "category", "tags"]
+    search_fields = ["name", "description"]
+    ordering = ["-created_at"]
+    list_editable = ["rating", "is_active"]
+    list_per_page = 20
+    readonly_fields = ["created_at"]
+    filter_horizontal = ["tags"]
+```
+
+Here is where each option shows up on the list page:
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  Tools                                      [ Add tool + ]   │
+│  [ search_fields: search box ............ ] [Search]         │
+│                                                              │
+│  Action: [ actions dropdown ▼ ] [Go]       ┌── list_filter ─┐│
+│                                            │ By is active   ││
+│  ☐ name     category  rating  is_active    │  All / Yes / No││
+│  ☐ Claude   Chat      5       ✔            │ By category    ││
+│  ☐ ChatGPT  Chat      4       ✔            │  Chat / Video  ││
+│  ☐ seedance Video     3       ✘            └────────────────┘│
+│    ▲                                                         │
+│    └ columns come from list_display                          │
+│  rating and is_active are editable here (list_editable)      │
+│  Page 1 of 3  (list_per_page)                                │
+└──────────────────────────────────────────────────────────────┘
+```
+
+| Option | What it does |
+|---|---|
+| `list_display` | Columns shown in the list page |
+| `list_filter` | Filter sidebar on the right |
+| `search_fields` | Adds a search box that searches these fields |
+| `ordering` | Default sort order |
+| `list_editable` | Edit fields right in the list (the first `list_display` column cannot be one) |
+| `list_per_page` | Rows per page |
+| `readonly_fields` | Shown but not editable (needed to display `auto_now_add` fields) |
+| `filter_horizontal` | A friendlier two-box picker for ManyToMany fields |
+| `date_hierarchy` | Date drill-down bar, for example `"created_at"` |
+
+For a search that reaches across a relationship, use the double underscore again: `search_fields = ["name", "category__name"]`.
+
+### Control the edit form
+
+```python
+class ToolAdmin(admin.ModelAdmin):
+    fieldsets = [
+        ("Basics", {"fields": ["name", "description", "category"]}),
+        ("Status", {"fields": ["rating", "is_active", "tags"]}),
+    ]
+```
+
+`fieldsets` groups the fields into titled sections. A simpler option is `fields = ["name", "category"]`, which shows only the fields you list, in that order.
+
+### Custom columns
+
+A `list_display` entry can be a method:
+
+```python
+@admin.register(Tool)
+class ToolAdmin(admin.ModelAdmin):
+    list_display = ["name", "stars"]
+
+    @admin.display(description="Rating", ordering="rating")
+    def stars(self, obj):
+        return "★" * obj.rating
+```
+
+`ordering="rating"` makes the column sortable by clicking its header.
+
+### Inlines: edit related rows on the same page
+
+On the Category page, you can add and edit that category's tools without leaving it:
+
+```python
+class ToolInline(admin.TabularInline):
+    model = Tool
+    extra = 1          # one blank row ready for a new tool
+
+
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    list_display = ["name"]
+    inlines = [ToolInline]
+```
+
+```mermaid
+flowchart TD
+    subgraph P["Category page in the admin"]
+        F["Category form<br/>name = Chat"]
+        subgraph I["ToolInline (tools of this category)"]
+            R1["Claude | rating 5"]
+            R2["ChatGPT | rating 4"]
+            R3["blank row for a new tool"]
+        end
+        F --> I
+    end
+```
+
+`TabularInline` shows rows as a compact table. `StackedInline` shows each row as a block, which suits models with many fields.
+
+### Bring in Lesson 6: a count column
+
+Use `annotate` inside the admin so the count costs one query rather than one per row:
+
+```python
+from django.db.models import Count
+
+@admin.register(Category)
+class CategoryAdmin(admin.ModelAdmin):
+    list_display = ["name", "tool_count"]
+    inlines = [ToolInline]
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(_tool_count=Count("tools"))
+
+    @admin.display(description="Tools", ordering="_tool_count")
+    def tool_count(self, obj):
+        return obj._tool_count
+```
+
+If `list_display` shows a related field (like `category` on the tool list), avoid N+1 queries with `list_select_related = ["category"]`.
+
+### Custom actions
+
+Actions are the "do something to the selected rows" dropdown on the list page:
+
+```python
+@admin.action(description="Mark selected tools as inactive")
+def make_inactive(modeladmin, request, queryset):
+    queryset.update(is_active=False)
+
+
+@admin.register(Tool)
+class ToolAdmin(admin.ModelAdmin):
+    actions = [make_inactive]
+```
+
+### Polish the names with `Meta`
+
+By default Django pluralizes `Category` as "Categorys". Fix that in the model:
+
+```python
+class Category(models.Model):
+    name = models.CharField(max_length=100)
+
+    class Meta:
+        verbose_name_plural = "categories"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+```
+
+Changing `Meta` makes Django write a small migration, so run `makemigrations` and `migrate`. It does not touch your data.
+
+### Users, groups and permissions
+
+In the admin, under **Users**, you can create people and decide what they may do:
+
+| Setting | Meaning |
+|---|---|
+| **Staff status** | Allowed to log in to the admin |
+| **Superuser status** | Can do everything, no permission checks |
+| **Permissions** | Per model: add, change, delete, view |
+| **Groups** | A bundle of permissions you assign to many users |
+
+```mermaid
+flowchart TD
+    U["Someone logs in to the admin"] --> S{"Staff status?"}
+    S -->|No| X["Login refused"]
+    S -->|Yes| SU{"Superuser?"}
+    SU -->|Yes| ALL["Can do everything"]
+    SU -->|No| P{"Has the permission for this model and action?"}
+    P -->|Yes| OK["Allowed"]
+    P -->|No| NO["Model hidden or action blocked"]
+```
+
+Example: create an "Editors" group with *add* and *change* on Tool but not *delete*, then put staff users in it.
+
+### Safety notes
+
+- Use a strong password, even in development. Bad habits stick.
+- The admin is powerful. Only give **staff** status to people who need it.
+- In production, serve the site over HTTPS, and consider moving the admin from `/admin/` to a less obvious path.
+
+### Admin cheat sheet
+
+| I want... | Code |
+|---|---|
+| Admin login account | `python manage.py createsuperuser` |
+| Show a model in the admin | `@admin.register(Model)` |
+| Choose list columns | `list_display = [...]` |
+| Filter sidebar | `list_filter = [...]` |
+| Search box | `search_fields = [...]` |
+| Edit in the list | `list_editable = [...]` |
+| ManyToMany picker | `filter_horizontal = [...]` |
+| Edit related rows inline | `inlines = [MyInline]` |
+| Bulk action | `actions = [my_action]` |
+| Fix plural name | `Meta: verbose_name_plural` |
+
+### Practice
+
+1. Create a superuser and log in.
+2. Register `Category`, `Tool` and `Tag` using `ModelAdmin` classes.
+3. For `Tool`, show name, category, rating and active status. Add a filter for category and active, plus a search box.
+4. Make `rating` and `is_active` editable straight from the list.
+5. Add the `ToolInline` to the Category page and create a new tool from there.
+6. Add the `make_inactive` action and use it on two tools.
+7. Add a tool-count column to the Category list.
+8. Create a second user who is staff but has only *view* and *change* permission on Tool. Log in as them and see what they cannot do.
+
+---
+
 ## Seeding data (seeders)
 
 **Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
@@ -1669,6 +1944,9 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | `django-admin startapp` put the app in the wrong place | Used `django-admin` instead of `manage.py` | Use `python manage.py startapp <name>` |
 | Counts from `annotate(Count(...))` are too big | Counting two relations in one query multiplies rows | Add `distinct=True` inside `Count()` |
 | Page gets slower as data grows | N+1 queries in a loop or template | Use `select_related` and `prefetch_related` |
+| My model is missing from the admin | It is not registered | Add `@admin.register(Model)` in `<app>/admin.py` |
+| Cannot log in to `/admin/` | The user is not staff, or no superuser exists | Run `createsuperuser`, or tick **Staff status** |
+| Admin shows "Categorys" | Django adds an "s" by default | Set `verbose_name_plural` in the model's `Meta` |
 
 ---
 
@@ -1698,6 +1976,10 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **on_delete** | What to do with related rows when the row they point to is deleted |
 | **related_name** | The name used to go backward across a relationship |
 | **N+1 problem** | Running one extra query per row because related data was not fetched together |
+| **Admin panel** | Django's built-in web control room for managing your data |
+| **Superuser** | An account that can do everything in the admin |
+| **ModelAdmin** | A class that customizes how a model looks in the admin |
+| **Inline** | Related rows edited on the same admin page as their parent |
 | **Aggregation** | Asking the database for one summary value (count, average, sum...) |
 | **annotate** | Adds a calculated value to every row of a QuerySet |
 | **F expression** | Refers to a column's own value inside a query |
@@ -1734,16 +2016,20 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] ORM in depth: lookups, `Q` objects, ordering, slicing, create, update, delete, lazy QuerySets
 - [x] Model relationships: `ForeignKey`, `ManyToManyField`, `OneToOneField`, `on_delete`, `related_name`
 - [x] Aggregation (`aggregate`, `annotate`, `F`) and fixing N+1 with `select_related` / `prefetch_related`
+- [x] The admin panel: superuser, `ModelAdmin`, filters, search, inlines, actions, permissions
 
 ### Coming next
 
-- [ ] The admin panel
-- [ ] Static files (CSS, images)
-- [ ] Forms
-- [ ] User login and registration
-- [ ] A complete mini project (blog or to-do app)
-- [ ] REST APIs
+- [ ] APIs explained: what an API is, types of APIs (REST, GraphQL, gRPC, WebSocket, webhooks)
+- [ ] Building REST APIs with Django REST Framework (serializers, views, viewsets, routers)
+- [ ] API authentication (sessions, tokens, JWT) and permissions
+- [ ] Pagination, filtering, searching and API documentation
+- [ ] CORS and connecting a React / Next.js frontend
+- [ ] A complete mini project (a REST API backend for a frontend app)
+- [ ] Testing
 - [ ] Deployment
+
+Skipped on purpose: static files, CSS and server-rendered forms, since real projects here use a frontend framework like React or Next.js.
 
 ---
 
