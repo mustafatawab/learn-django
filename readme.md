@@ -21,10 +21,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 11. [Lesson 5: Model relationships](#lesson-5-model-relationships)
 12. [Lesson 6: Aggregation and fixing slow queries](#lesson-6-aggregation-and-fixing-slow-queries)
 13. [Lesson 7: The admin panel](#lesson-7-the-admin-panel)
-14. [Seeding data (seeders)](#seeding-data-seeders)
-15. [Common errors and fixes](#common-errors-and-fixes)
-16. [Glossary](#glossary)
-17. [Checklist and roadmap](#checklist-and-roadmap)
+14. [Lesson 8: APIs explained, every type](#lesson-8-apis-explained-every-type)
+15. [Seeding data (seeders)](#seeding-data-seeders)
+16. [Common errors and fixes](#common-errors-and-fixes)
+17. [Glossary](#glossary)
+18. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -1837,6 +1838,802 @@ Example: create an "Editors" group with *add* and *change* on Tool but not *dele
 
 ---
 
+## Lesson 8: APIs explained, every type
+
+This lesson explains **what an API is**, **how the web talks (HTTP)**, and **every major kind of API** (REST, SOAP, GraphQL, gRPC, WebSocket, Server-Sent Events, webhooks, RPC and more), so you can pick the right one. Then we make our first tiny API in Django.
+
+> The diagrams are written in **Mermaid**, which GitHub draws automatically. In a plain editor you may see the diagram code instead.
+
+### The restaurant, once more
+
+| Style | In the restaurant | Meaning |
+|---|---|---|
+| **REST** | Ordering from a fixed menu, one dish per request | Standard, simple, everywhere |
+| **GraphQL** | A custom order: "only these ingredients, nothing else" | The client picks exactly the fields it wants |
+| **gRPC** | Kitchens talking over a fast intercom in shorthand code | Quick, compact, service to service |
+| **SOAP** | A formal printed order form with strict boxes to fill | Strict, XML, enterprise |
+| **WebSocket** | A phone call that stays open: both sides can talk any time | Real-time, two-way |
+| **Server-Sent Events** | A radio broadcast: you listen, you cannot talk back | Real-time, server to client only |
+| **Webhook** | The restaurant calls *you* when your table is ready | The server notifies you of an event |
+
+---
+
+### Part 1: What is an API?
+
+**API** stands for **Application Programming Interface**.
+
+- **Application:** any software.
+- **Programming:** it is used by other programs, not by people clicking.
+- **Interface:** the "front desk" you talk to. You do not see the kitchen, only the menu and the rules for ordering.
+
+An API is a **contract**. It says: "If you send me a request in *this* format, I will do *this* and send back a response in *that* format." You never need to know how the kitchen works inside.
+
+**An API is not a protocol.** A protocol (like HTTP) is the set of rules for sending messages. An API is the set of things a piece of software offers, *using* a protocol.
+
+#### APIs exist at many levels
+
+| Kind | Example |
+|---|---|
+| **Library / language API** | The functions of Python's `json` module |
+| **Operating system API** | Asking the OS to open a file or draw a window |
+| **Hardware API** | Reading a phone's camera or GPS |
+| **Web API** | A server you call over the internet (the ones in this lesson) |
+
+When people say "API" in backend work, they almost always mean a **web API**.
+
+#### Why do we need web APIs?
+
+- A website, a mobile app and a smart watch can all use the **same backend**.
+- The frontend (React, Next.js) is **separate** from the backend (Django), so each team can work on its own.
+- Other companies can build on your service (payments, maps, weather, AI).
+- The backend stays the **gatekeeper**: it checks who you are, validates data and applies the rules.
+
+```mermaid
+flowchart LR
+    W["Website<br/>React / Next.js"] --> API["Backend API<br/>Django"]
+    M["Mobile app"] --> API
+    P["Partner service"] --> API
+    API --> L["Business logic<br/>checks and rules"]
+    L --> DB[("Database")]
+    L --> X["Other services<br/>payments, email, AI"]
+```
+
+The frontend **never talks to the database directly**. It can only do what the API allows.
+
+---
+
+### Part 2: How the web talks (HTTP basics)
+
+Almost every web API sits on top of **HTTP** (HyperText Transfer Protocol): the rules for the messages a **client** (browser, app, another server) and a **server** send each other. **HTTPS** is HTTP with encryption, so nobody in the middle can read or change the messages. Always use HTTPS in production.
+
+HTTP is **request then response**: the client asks, the server answers, and the conversation ends.
+
+```mermaid
+sequenceDiagram
+    participant C as Client (React app)
+    participant S as Server (Django API)
+    C->>S: Request: GET /api/tools/1/
+    S-->>C: Response: 200 OK with JSON body
+```
+
+#### Anatomy of a URL
+
+```text
+  https://api.example.com:443/api/v1/tools/?is_active=true&page=2
+  └─┬──┘   └──────┬──────┘└┬─┘└────┬─────┘ └───────┬────────────┘
+  scheme        host     port    path          query string
+ (protocol)  (the server)      (which resource)  (extra options)
+```
+
+#### Anatomy of a request and a response
+
+A **request** has four parts:
+
+```text
+POST /api/tools/ HTTP/1.1                      ← method + path
+Host: api.example.com                          ┐
+Content-Type: application/json                 │ headers
+Authorization: Bearer eyJhbGciOi...            ┘
+                                               ← blank line
+{"name": "Gemini", "rating": 4}                ← body (optional)
+```
+
+A **response** has three parts:
+
+```text
+HTTP/1.1 201 Created                           ← status code
+Content-Type: application/json                 ← headers
+Location: /api/tools/5/
+                                               ← blank line
+{"id": 5, "name": "Gemini", "rating": 4}       ← body
+```
+
+#### HTTP methods
+
+| Method | Meaning | Safe? | Idempotent? |
+|---|---|---|---|
+| **GET** | Read a resource | Yes | Yes |
+| **POST** | Create a resource, or trigger an action | No | No |
+| **PUT** | **Replace** a resource completely | No | Yes |
+| **PATCH** | **Partially** update a resource | No | Usually not guaranteed |
+| **DELETE** | Remove a resource | No | Yes |
+| **HEAD** | Like GET but returns headers only | Yes | Yes |
+| **OPTIONS** | Ask what is allowed (also used by CORS) | Yes | Yes |
+
+- **Safe** means it does not change data.
+- **Idempotent** means doing it many times has the same effect as doing it once. Deleting item 5 twice leaves the same result as deleting it once. Sending POST twice creates **two** items.
+
+PUT and PATCH both update one item. The difference is how much you send:
+
+```text
+PUT   /api/tools/1/   {"name": "Claude", "description": "...", "rating": 4, "is_active": true, "category": 1}
+PATCH /api/tools/1/   {"rating": 4}
+```
+
+#### Status codes
+
+The server tells the client what happened with a three-digit code:
+
+| Range | Meaning | Common ones |
+|---|---|---|
+| **1xx** | Informational | `101 Switching Protocols` (used when WebSockets start) |
+| **2xx** | Success | `200 OK`, `201 Created`, `202 Accepted`, `204 No Content` |
+| **3xx** | Redirect | `301 Moved Permanently`, `302 Found`, `304 Not Modified` |
+| **4xx** | The client made a mistake | `400 Bad Request`, `401 Unauthorized`, `403 Forbidden`, `404 Not Found`, `405 Method Not Allowed`, `409 Conflict`, `415 Unsupported Media Type`, `422 Unprocessable Content`, `429 Too Many Requests` |
+| **5xx** | The server made a mistake | `500 Internal Server Error`, `502 Bad Gateway`, `503 Service Unavailable`, `504 Gateway Timeout` |
+
+Remember: **401** means "I do not know who you are" (not logged in). **403** means "I know who you are, but you are not allowed".
+
+#### Useful headers
+
+| Header | Direction | Purpose |
+|---|---|---|
+| `Content-Type` | both | The format of the body, such as `application/json` |
+| `Accept` | request | The format the client wants back |
+| `Authorization` | request | Credentials, such as `Bearer <token>` |
+| `Origin` | request | Where a browser request came from (used by CORS) |
+| `Cache-Control`, `ETag` | response | Caching rules |
+| `Location` | response | Where a new resource lives (after `201`) |
+| `Set-Cookie` / `Cookie` | response / request | Cookies and sessions |
+| `Retry-After` | response | How long to wait after a `429` or `503` |
+
+#### JSON
+
+Most web APIs send data as **JSON** (JavaScript Object Notation): text made of objects `{}`, lists `[]`, strings, numbers, `true`, `false` and `null`.
+
+```json
+{
+  "id": 1,
+  "name": "Claude",
+  "rating": 5,
+  "is_active": true,
+  "category": {"id": 1, "name": "Chat"},
+  "tags": ["fast", "free"]
+}
+```
+
+#### Try it from the terminal
+
+`curl` sends requests from the command line:
+
+```bash
+curl -i http://127.0.0.1:8000/api/tools/              # GET, show headers too (-i)
+
+curl -X POST http://127.0.0.1:8000/api/tools/ \
+     -H "Content-Type: application/json" \
+     -d '{"name": "Gemini", "rating": 4}'
+```
+
+Other tools: **Postman**, **Insomnia**, **Bruno**, **HTTPie**, and the **Network tab** in your browser's developer tools.
+
+---
+
+### Part 3: The families of APIs
+
+There are two useful ways to sort APIs.
+
+#### A. By who is allowed to use them
+
+| Kind | Who uses it | Example |
+|---|---|---|
+| **Open / public API** | Anyone (often with a free key) | A weather or maps API |
+| **Partner API** | Specific business partners, under a contract | A shipping company's API for its clients |
+| **Private / internal API** | Only your own apps and teams | The API behind your own React app |
+| **Composite API** | Combines several calls into one | One call that fetches a user, their orders and their invoices together |
+
+#### B. By style and communication pattern
+
+```mermaid
+flowchart TD
+    A["Web APIs"] --> R["Request and response<br/>client always asks first"]
+    A --> S["Streaming and real time<br/>a connection stays open"]
+    A --> E["Event callbacks<br/>server tells you when something happens"]
+
+    R --> R1["REST"]
+    R --> R2["SOAP"]
+    R --> R3["GraphQL"]
+    R --> R4["gRPC (unary)"]
+    R --> R5["JSON-RPC / XML-RPC"]
+
+    S --> S1["WebSocket (two-way)"]
+    S --> S2["Server-Sent Events (server to client)"]
+    S --> S3["gRPC streaming"]
+
+    E --> E1["Webhooks"]
+    E --> E2["Message queues and brokers"]
+```
+
+Now each one in detail.
+
+---
+
+### Part 4: Every API type in detail
+
+#### 1. REST
+
+**REST** = **RE**presentational **S**tate **T**ransfer. It is an **architectural style**, a set of design rules (from Roy Fielding's 2000 thesis), not a protocol and not a product. An API that follows the rules is **RESTful**. It almost always runs over HTTP and sends JSON.
+
+**The idea:** everything is a **resource** (a tool, a category, a user) with its own URL. You use the standard HTTP methods to work with it.
+
+| Action | Request | Typical response |
+|---|---|---|
+| List tools | `GET /api/tools/` | `200` + list |
+| One tool | `GET /api/tools/1/` | `200` + object, or `404` |
+| Create | `POST /api/tools/` | `201` + new object |
+| Replace | `PUT /api/tools/1/` | `200` + object |
+| Partial update | `PATCH /api/tools/1/` | `200` + object |
+| Delete | `DELETE /api/tools/1/` | `204` (no body) |
+| Related items | `GET /api/categories/1/tools/` | `200` + list |
+
+**The REST rules (constraints):**
+
+1. **Client-server:** the frontend and backend are separate.
+2. **Stateless:** every request carries everything the server needs (like the login token). The server remembers nothing between requests. This makes it easy to run many servers.
+3. **Cacheable:** responses say whether they can be reused.
+4. **Uniform interface:** the same few methods on every resource, with predictable URLs.
+5. **Layered system:** proxies, load balancers and gateways can sit in between.
+6. **Code on demand** (optional): the server can send code to run, which is rarely used.
+
+**URL design habits:**
+
+- Use **nouns, plural**: `/api/tools/`, not `/getTools` or `/createTool`.
+- The **method** is the verb.
+- Nest only one level: `/api/categories/1/tools/`.
+- Use **query parameters** for options: `?is_active=true&ordering=-rating`.
+
+**How "RESTful" is your API?** The Richardson Maturity Model has four levels:
+
+```mermaid
+flowchart LR
+    L0["Level 0<br/>One URL, one method<br/>for everything"] --> L1["Level 1<br/>Separate resources<br/>with their own URLs"]
+    L1 --> L2["Level 2<br/>Proper HTTP methods<br/>and status codes"]
+    L2 --> L3["Level 3<br/>Hypermedia links<br/>(HATEOAS)"]
+```
+
+Most real-world "REST APIs" are **Level 2**, and that is perfectly fine. **HATEOAS** means each response includes links to what you can do next:
+
+```json
+{"id": 1, "name": "Claude", "links": {"self": "/api/tools/1/", "category": "/api/categories/1/"}}
+```
+
+**Strengths:** simple, works with any language, cacheable, easy to test, huge ecosystem.
+**Weaknesses:** you can get **too much** data (over-fetching) or need **several** calls for one screen (under-fetching).
+**In Django:** Django REST Framework (DRF), Django Ninja.
+
+#### 2. SOAP
+
+**SOAP** = **S**imple **O**bject **A**ccess **P**rotocol. An older, strict, **XML-based** protocol. Every message is wrapped in an **envelope**, and the service is described by a **WSDL** file (a machine-readable contract listing every operation and data type).
+
+```xml
+<soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope">
+  <soap:Header/>
+  <soap:Body>
+    <GetTool>
+      <Id>1</Id>
+    </GetTool>
+  </soap:Body>
+</soap:Envelope>
+```
+
+```text
+┌─────────────── Envelope ───────────────┐
+│ ┌──────────── Header ───────────────┐  │  optional: security, transactions
+│ └───────────────────────────────────┘  │
+│ ┌──────────── Body ─────────────────┐  │  the actual request or response
+│ └───────────────────────────────────┘  │
+└────────────────────────────────────────┘
+```
+
+- Usually sent over HTTP with `POST` to **one** URL, but can use other transports (like email).
+- Built-in standards for security (WS-Security), reliability and transactions.
+- **Strengths:** strict contracts, strong tooling in enterprise languages, formal error handling.
+- **Weaknesses:** verbose, heavy XML, harder to read and debug, slower to build against.
+- **Where you meet it:** banks, insurance, government, telecom, older enterprise systems.
+- **In Django:** you would mostly **call** SOAP services (for example with the `zeep` library) rather than build them.
+
+#### 3. GraphQL
+
+A **query language** for APIs, created at Facebook and open-sourced in 2015. There is usually **one** endpoint (like `POST /graphql`). The client sends a query describing **exactly the fields it wants**, and the server returns exactly that.
+
+```graphql
+query {
+  tool(id: 1) {
+    name
+    rating
+    category { name }
+  }
+}
+```
+
+Response:
+
+```json
+{"data": {"tool": {"name": "Claude", "rating": 5, "category": {"name": "Chat"}}}}
+```
+
+```mermaid
+flowchart LR
+    subgraph REST
+        R1["GET /tools/1/"] --> R2["Whole tool object<br/>even unused fields"]
+        R3["GET /categories/1/"] --> R4["Second call for the category"]
+    end
+    subgraph GraphQL
+        G1["One query:<br/>tool name, rating,<br/>category name"] --> G2["Exactly those fields,<br/>one round trip"]
+    end
+```
+
+- **Three operation types:** **Query** (read), **Mutation** (change data), **Subscription** (live updates, usually over WebSocket).
+- Has a **schema**: a typed description of everything you can ask for. It is self-documenting.
+- **Strengths:** no over- or under-fetching, one request per screen, great for many different clients (web, mobile, watch).
+- **Weaknesses:** caching is harder (almost everything is a POST to one URL), a client can send a very expensive query, and the server can easily suffer the N+1 problem (see Lesson 6).
+- **In Django:** Strawberry, Graphene-Django.
+
+#### 4. gRPC
+
+**gRPC** is a high-performance **remote procedure call** framework created at Google. You call a function on another server as if it were local.
+
+- Runs on **HTTP/2**.
+- Messages use **Protocol Buffers** (protobuf), a compact **binary** format, instead of text JSON.
+- You define the contract in a `.proto` file, and tools **generate client and server code** for many languages.
+
+```protobuf
+service ToolService {
+  rpc GetTool (ToolRequest) returns (Tool);
+}
+
+message ToolRequest { int32 id = 1; }
+message Tool { int32 id = 1; string name = 2; int32 rating = 3; }
+```
+
+```mermaid
+flowchart LR
+    C["Client code<br/>calls tool_service.GetTool"] --> STUB["Generated client stub"]
+    STUB -->|"HTTP/2 + protobuf (binary)"| SRV["Generated server code"]
+    SRV --> IMPL["Your server function"]
+```
+
+It supports four call styles: **unary** (one request, one response), **server streaming**, **client streaming** and **bidirectional streaming**.
+
+- **Strengths:** very fast, small messages, strongly typed, built-in streaming, great for **microservices** talking to each other.
+- **Weaknesses:** not human-readable, browsers cannot call it directly (they need a gRPC-Web proxy), steeper learning curve.
+- **In Python:** the `grpcio` packages.
+
+#### 5. WebSocket
+
+A **persistent, two-way** connection between client and server. It **starts as a normal HTTP request** asking to upgrade, the server answers `101 Switching Protocols`, and from then on the connection stays open. **Either side can send a message at any time.**
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant S as Server
+    C->>S: HTTP request: please upgrade to WebSocket
+    S-->>C: 101 Switching Protocols
+    Note over C,S: Connection stays open
+    C->>S: message: hello
+    S-->>C: message: hi
+    S-->>C: message: new notification (no request needed)
+    C->>S: message: typing
+    S-->>C: message: someone else is typing
+```
+
+```javascript
+const ws = new WebSocket("wss://example.com/ws/chat/");
+ws.onmessage = (event) => console.log(event.data);
+ws.onopen = () => ws.send("hello");
+```
+
+- URLs start with `ws://` or, encrypted, `wss://`.
+- **Strengths:** instant, low delay, true two-way messaging.
+- **Weaknesses:** every open connection uses server resources, so scaling is harder. There are no built-in status codes, methods or caching, so you design your own message format.
+- **Where:** chat, live notifications, collaborative editing, multiplayer games, live dashboards.
+- **In Django:** needs an **ASGI** server and **Django Channels**. This is exactly why the ASGI stage appeared in the request lifecycle in Section 4.
+
+#### 6. Server-Sent Events (SSE)
+
+A **one-way** stream from the server to the browser, over plain HTTP. The browser opens a request, and the server keeps the response open, sending messages as they happen.
+
+```mermaid
+sequenceDiagram
+    participant C as Browser
+    participant S as Server
+    C->>S: GET /api/stream/ (Accept: text/event-stream)
+    S-->>C: 200 OK, connection stays open
+    S-->>C: data: first update
+    S-->>C: data: second update
+    S-->>C: data: third update
+```
+
+```javascript
+const source = new EventSource("/api/stream/");
+source.onmessage = (e) => console.log(e.data);
+```
+
+The server responds with `Content-Type: text/event-stream` and lines like `data: first update`, followed by a blank line.
+
+- **Strengths:** much simpler than WebSocket, works over normal HTTP, the browser **reconnects automatically**.
+- **Weaknesses:** server to client only, text only.
+- **Where:** live feeds, progress bars, notifications, and **streaming AI answers word by word**.
+
+#### 7. Webhooks
+
+A webhook is an **"API in reverse"**. Instead of you asking again and again "did anything happen?", the other service **sends an HTTP POST to a URL you provide** when something happens.
+
+```mermaid
+sequenceDiagram
+    participant U as Customer
+    participant P as Payment service
+    participant Y as Your Django app
+    U->>P: pays for an order
+    P->>Y: POST /webhooks/payment/ with event JSON
+    Y-->>P: 200 OK (received)
+    Y->>Y: mark the order as paid
+```
+
+- **Examples:** a payment succeeds (Stripe), someone pushes code (GitHub), a message arrives (WhatsApp).
+- **In Django it is just a normal view** that accepts POST:
+
+```python
+from django.http import HttpResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+
+@csrf_exempt            # the sender has no CSRF token
+@require_POST
+def payment_webhook(request):
+    signature = request.headers.get("X-Signature")
+    # 1. verify the signature using the shared secret (never trust unverified data)
+    # 2. save the event, then reply quickly
+    return HttpResponse(status=200)
+```
+
+**Webhook good practice:**
+
+- **Verify the signature** (usually an HMAC) so only the real sender is trusted.
+- **Reply fast** with a `2xx`, and do slow work later in a background job.
+- **Expect retries and duplicates**: the sender retries if you fail, so handle the same event safely twice (idempotency).
+- You need a **public HTTPS URL** (use a tunneling tool while developing locally).
+
+#### 8. RPC-style APIs (JSON-RPC and XML-RPC)
+
+**RPC** = **R**emote **P**rocedure **C**all. Instead of resources and URLs, you call a **named function** and pass parameters. REST is about *nouns* (things); RPC is about *verbs* (actions).
+
+```json
+{"jsonrpc": "2.0", "method": "get_tool", "params": {"id": 1}, "id": 1}
+```
+
+Response:
+
+```json
+{"jsonrpc": "2.0", "result": {"id": 1, "name": "Claude"}, "id": 1}
+```
+
+- **JSON-RPC** uses JSON, **XML-RPC** uses XML (an ancestor of SOAP). gRPC is a modern, binary RPC.
+- **Strengths:** simple, great for "do this action" calls.
+- **Weaknesses:** no shared conventions for URLs, caching or errors beyond the spec.
+- **Where you meet it today:** the **Model Context Protocol (MCP)**, used to connect AI assistants to tools, is built on JSON-RPC 2.0.
+
+#### 9. Polling and long polling (older tricks for "live" data)
+
+Before WebSocket and SSE, developers faked real time with plain REST:
+
+| Technique | How it works | Problem |
+|---|---|---|
+| **Short polling** | Ask `GET /api/messages/` every few seconds | Wastes requests; delayed updates |
+| **Long polling** | The server holds the request open until there is news, then answers; the client asks again straight away | Heavier on the server, still clumsy |
+
+They still work and are simple, but WebSocket or SSE is better when you truly need real time.
+
+#### 10. Message brokers and event-driven APIs
+
+Services can also talk through a **broker** instead of calling each other directly. A producer puts a message on a queue or topic, and consumers pick it up when ready (so neither side waits for the other).
+
+```mermaid
+flowchart LR
+    P["Producer<br/>order service"] --> B["Broker<br/>RabbitMQ, Kafka, Redis"]
+    B --> C1["Consumer<br/>email service"]
+    B --> C2["Consumer<br/>billing service"]
+```
+
+- **AMQP** (RabbitMQ), **Kafka** and **MQTT** (tiny messages for IoT devices) are common protocols and platforms.
+- In Django, **Celery** (background jobs) is the most common way you will meet this idea.
+
+#### 11. Others you may hear about
+
+- **tRPC:** call backend functions from a TypeScript frontend with shared types and no schema files. It is for full-TypeScript stacks, so not for Django.
+- **OData:** a standard way of querying data over REST, common in Microsoft tools.
+- **Hypermedia APIs** and **JSON:API:** conventions for how REST responses should be shaped.
+
+---
+
+### Part 5: Choosing the right one
+
+#### Comparison table
+
+| Style | Transport | Data format | Direction | Best for | Watch out for | Django tool |
+|---|---|---|---|---|---|---|
+| **REST** | HTTP | JSON (any) | Client asks, server answers | Most web and mobile apps | Over- and under-fetching | DRF, Django Ninja |
+| **SOAP** | HTTP (others possible) | XML | Client asks, server answers | Banks, enterprise, legacy | Verbose and heavy | `zeep` (client) |
+| **GraphQL** | HTTP, one endpoint | JSON | Client asks, server answers (+ subscriptions) | Complex UIs, many clients | Caching, expensive queries | Strawberry, Graphene-Django |
+| **gRPC** | HTTP/2 | Protobuf (binary) | Calls and streaming | Microservices | Browsers need a proxy | `grpcio` |
+| **WebSocket** | WS (upgrades from HTTP) | Any text or binary | **Two-way** | Chat, live apps, games | Scaling connections | Django Channels (ASGI) |
+| **SSE** | HTTP | Text events | **Server to client** | Live feeds, AI streaming | One-way only | Streaming responses (ASGI) |
+| **Webhook** | HTTP POST | Usually JSON | Their server to yours | Event notifications | Security, retries | A plain Django view |
+| **JSON-RPC** | HTTP or others | JSON | Client asks, server answers | Action-style calls, tool protocols | No shared conventions | Custom views |
+
+#### Which one should I pick?
+
+```mermaid
+flowchart TD
+    S["What do you need?"] --> Q1{"Does the server need to<br/>push data in real time?"}
+    Q1 -->|Yes| Q2{"Must the client send<br/>messages back instantly too?"}
+    Q2 -->|Yes| WS["WebSocket"]
+    Q2 -->|No| SSE["Server-Sent Events"]
+    Q1 -->|No| Q3{"Another service should tell<br/>you when an event happens?"}
+    Q3 -->|Yes| WH["Webhook"]
+    Q3 -->|No| Q4{"Fast internal calls between<br/>your own services?"}
+    Q4 -->|Yes| GRPC["gRPC"]
+    Q4 -->|No| Q5{"Many different clients that each<br/>need different fields?"}
+    Q5 -->|Yes| GQL["GraphQL"]
+    Q5 -->|No| Q6{"Must connect to a<br/>legacy enterprise system?"}
+    Q6 -->|Yes| SOAP["SOAP"]
+    Q6 -->|No| REST["REST (the safe default)"]
+```
+
+**For most projects, including your React or Next.js app talking to Django, start with REST.** Add WebSockets or SSE only for live features, and webhooks when other services need to notify you.
+
+---
+
+### Part 6: Concepts every API needs
+
+#### Authentication vs authorization
+
+| | Question | Failure code |
+|---|---|---|
+| **Authentication** | *Who are you?* | `401 Unauthorized` |
+| **Authorization** | *Are you allowed to do this?* | `403 Forbidden` |
+
+#### Ways to authenticate
+
+| Method | How it works | Good for |
+|---|---|---|
+| **API key** | A secret string sent in a header (`X-API-Key`) that identifies the calling app | Server-to-server and public APIs |
+| **HTTP Basic** | Username and password in a header, on every request | Quick internal tools (always over HTTPS) |
+| **Session + cookie** | Login once, the server remembers you, the browser sends a cookie | Django's own pages and admin |
+| **Token** | Login once, receive a random token, send `Authorization: Bearer <token>` | Mobile and single-page apps |
+| **JWT** | A signed token that carries the user's info; the server verifies the signature without a lookup | Stateless APIs |
+| **OAuth 2.0** | A way to let an app act for a user **without** sharing the password ("Log in with Google") | Third-party access |
+| **OpenID Connect** | An identity layer on top of OAuth 2.0 that tells you *who* the user is | Single sign-on |
+
+**A JWT** has three parts separated by dots:
+
+```text
+  xxxxx.yyyyy.zzzzz
+  header . payload . signature
+```
+
+The payload is **only encoded, not encrypted**, so anyone can read it. The **signature** proves it was not changed. Never put secrets in it. Give access tokens a short life and use a longer-lived **refresh token** to get new ones.
+
+**How OAuth 2.0 works** (the "authorization code" flow):
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant A as Your app
+    participant G as Login provider (Google)
+    participant R as Provider API
+    U->>A: Click "Log in with Google"
+    A->>G: Redirect user to the login page
+    U->>G: Logs in and approves access
+    G-->>A: Redirect back with a one-time code
+    A->>G: Exchange the code for an access token
+    G-->>A: Access token
+    A->>R: Call the API with the token
+    R-->>A: The user's data
+```
+
+Your app never sees the user's Google password.
+
+#### CORS (Cross-Origin Resource Sharing)
+
+Browsers block a web page from calling an API on a **different origin** (different domain or port) unless the API says it is allowed. Your React app on `localhost:3000` calling Django on `localhost:8000` is a cross-origin call.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (React app on :3000)
+    participant S as Django API on :8000
+    B->>S: OPTIONS /api/tools/ (preflight: may I?)
+    S-->>B: Access-Control-Allow-Origin: http://localhost:3000
+    B->>S: GET /api/tools/ (the real request)
+    S-->>B: 200 OK with data
+```
+
+- **CORS is enforced by the browser**, not by the server. `curl` and server-to-server calls ignore it.
+- In Django you configure it with the `django-cors-headers` package, and you list the allowed origins. Do **not** allow everything (`*`) on a private API.
+
+#### Rate limiting (throttling)
+
+The API limits how many requests a client can make (for example 100 per minute) to stop abuse. When you exceed it, you get **`429 Too Many Requests`**, often with a `Retry-After` header.
+
+#### Versioning
+
+APIs change, but old apps keep using the old shape. **Version** your API so you can improve it without breaking people:
+
+| Method | Example |
+|---|---|
+| **In the URL** (most common) | `/api/v1/tools/` |
+| In a header | `Accept: application/vnd.myapp.v1+json` |
+| In the query string | `/api/tools/?version=1` |
+
+#### Pagination, filtering, sorting and search
+
+Never return a million rows at once.
+
+| Need | Example |
+|---|---|
+| **Page number** | `/api/tools/?page=2` |
+| **Limit and offset** | `/api/tools/?limit=10&offset=20` |
+| **Cursor** (best for big, changing data) | `/api/tools/?cursor=abc123` |
+| **Filter** | `/api/tools/?is_active=true&category=1` |
+| **Sort** | `/api/tools/?ordering=-rating` |
+| **Search** | `/api/tools/?search=cla` |
+
+A paginated response usually looks like this:
+
+```json
+{"count": 42, "next": "/api/tools/?page=3", "previous": "/api/tools/?page=1", "results": [ ... ]}
+```
+
+#### Errors
+
+Return the **right status code** and a **consistent body**, so the frontend can show helpful messages:
+
+```json
+{"detail": "Not found."}
+```
+
+```json
+{"name": ["This field is required."], "rating": ["Ensure this value is less than or equal to 5."]}
+```
+
+#### Idempotency keys
+
+Because POST is not idempotent, a network retry can create duplicates (two payments!). Some APIs let the client send a unique `Idempotency-Key` header so the server can recognize a repeat and return the first result.
+
+#### Caching
+
+Responses can include `Cache-Control` and an `ETag` (a fingerprint). If nothing changed, the server replies `304 Not Modified` with no body, saving time and bandwidth. Caching works most easily with GET.
+
+#### Documentation: OpenAPI and Swagger
+
+**OpenAPI** is a standard file format that describes every endpoint, the data it takes and returns, and the errors. **Swagger UI** and **Redoc** turn that file into a clickable page where people can read and try the API. In Django, `drf-spectacular` generates it for you. An API with no documentation is hard to use.
+
+#### API security checklist
+
+- Always use **HTTPS**.
+- **Validate** every input. Never trust the client.
+- Check **authorization** on every endpoint, not only login.
+- Keep secrets (keys, passwords) out of URLs, code and git.
+- Rate-limit, and log suspicious activity.
+- Return only the data the user is allowed to see.
+- Keep Django and your packages updated.
+
+---
+
+### Part 7: Your first API in Django (no framework)
+
+An API is just a view that returns **JSON** instead of HTML. Django has `JsonResponse` for that.
+
+```python
+# <your-app>/views.py
+from django.http import JsonResponse
+from .models import Tool
+
+def tools_api(request):
+    tools = list(Tool.objects.values("id", "name", "rating", "category__name"))
+    return JsonResponse(tools, safe=False)      # safe=False is needed to send a list
+
+
+def tool_api_detail(request, tool_id):
+    try:
+        tool = Tool.objects.values("id", "name", "rating", "category__name").get(id=tool_id)
+    except Tool.DoesNotExist:
+        return JsonResponse({"detail": "Not found."}, status=404)
+    return JsonResponse(tool)
+```
+
+```python
+# <your-app>/urls.py
+urlpatterns = [
+    path("api/tools/", views.tools_api),
+    path("api/tools/<int:tool_id>/", views.tool_api_detail),
+]
+```
+
+Open `http://127.0.0.1:8000/<your-path>/api/tools/` in the browser, or run `curl -i` against it. You will see JSON and a `Content-Type: application/json` header.
+
+**What we did, in API words:** we converted Python objects from the database into JSON. That conversion is called **serialization**. Reading JSON from a request and turning it into validated Python data is **deserialization**.
+
+```mermaid
+flowchart LR
+    DB[("Database")] --> M["Python model objects"]
+    M -->|"serialize"| J["JSON text"]
+    J --> F["Frontend"]
+    F -->|"JSON request body"| D["Deserialize + validate"]
+    D --> M2["Python data"]
+    M2 --> DB
+```
+
+**Why not keep doing it by hand?** Writing every field, every validation, every error, every method, pagination, login and permissions yourself gets long and error-prone. **Django REST Framework** gives you all of these ready made:
+
+- **Serializers:** convert and validate data.
+- **Views, viewsets and routers:** CRUD endpoints in a few lines.
+- **Authentication and permissions:** sessions, tokens, custom rules.
+- **Pagination, filtering, throttling.**
+- **Proper JSON errors** and content negotiation.
+- A **browsable API** page for testing in the browser.
+
+That is Lesson 9.
+
+---
+
+### API cheat sheet
+
+| I want... | Use |
+|---|---|
+| Standard CRUD for a web or mobile app | **REST** |
+| The client to choose exact fields | **GraphQL** |
+| Fast calls between my own microservices | **gRPC** |
+| Instant two-way messages | **WebSocket** |
+| Live updates, server to browser only | **SSE** |
+| To be told when something happens elsewhere | **Webhook** |
+| To integrate with a legacy enterprise system | **SOAP** |
+| Action-style remote calls | **JSON-RPC** |
+
+| Status | Remember it as |
+|---|---|
+| `200` | OK |
+| `201` | Created |
+| `204` | Done, nothing to return |
+| `400` | Your data is wrong |
+| `401` | Who are you? |
+| `403` | You are not allowed |
+| `404` | Not found |
+| `429` | Slow down |
+| `500` | Server bug |
+
+### Practice
+
+1. In your own words, explain the difference between an API, HTTP and REST.
+2. For each, say which API type you would choose and why: (a) a to-do app with a React frontend, (b) a live chat room, (c) a payment confirmation from Stripe, (d) two internal services exchanging thousands of messages per second, (e) a bank connecting to a 20-year-old partner system, (f) showing an AI answer as it is generated.
+3. Write the REST requests (method + URL + status code) to list, create, partially update and delete a `Category`.
+4. Use `curl -i` to call any public JSON API and identify the status code, two headers and the body.
+5. Build the `JsonResponse` endpoints above for your `Tool` model and test them with `curl` and in the browser.
+6. Add a `?is_active=true` filter to your list endpoint by reading `request.GET`.
+7. Return a proper JSON `404` for a missing tool, as shown above.
+8. Draw a Mermaid sequence diagram of a login flow that returns a token and then uses it to call a protected endpoint.
+
+---
+
 ## Seeding data (seeders)
 
 **Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
@@ -1947,6 +2744,11 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | My model is missing from the admin | It is not registered | Add `@admin.register(Model)` in `<app>/admin.py` |
 | Cannot log in to `/admin/` | The user is not staff, or no superuser exists | Run `createsuperuser`, or tick **Staff status** |
 | Admin shows "Categorys" | Django adds an "s" by default | Set `verbose_name_plural` in the model's `Meta` |
+| `405 Method Not Allowed` | The URL does not accept that HTTP method | Use the right method, or allow it in the view |
+| `403 Forbidden` on a POST (CSRF) | Django's CSRF check rejected a form or session request | Send the CSRF token, or use token authentication for APIs |
+| `TypeError: In order to allow non-dict objects to be serialized set the safe parameter to False` | `JsonResponse` was given a list | Use `JsonResponse(data, safe=False)` |
+| CORS error in the browser console | The API did not allow the frontend's origin | Configure `django-cors-headers` with the allowed origins |
+| `401` vs `403` confusion | They mean different things | `401` = not authenticated, `403` = not allowed |
 
 ---
 
@@ -1976,6 +2778,29 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **on_delete** | What to do with related rows when the row they point to is deleted |
 | **related_name** | The name used to go backward across a relationship |
 | **N+1 problem** | Running one extra query per row because related data was not fetched together |
+| **API** | A contract that lets one piece of software ask another to do things |
+| **HTTP / HTTPS** | The rules for web messages (HTTPS adds encryption) |
+| **Endpoint** | One URL of an API, such as `/api/tools/` |
+| **JSON** | A text format for data made of objects, lists, strings and numbers |
+| **REST / RESTful** | An API style built on resources, URLs and HTTP methods |
+| **SOAP** | A strict, XML-based API protocol, common in enterprise systems |
+| **GraphQL** | A query language where the client chooses exactly which fields it wants |
+| **gRPC** | A fast, binary, HTTP/2-based way to call functions on another server |
+| **WebSocket** | A long-lived two-way connection between client and server |
+| **SSE (Server-Sent Events)** | A one-way live stream from server to browser over HTTP |
+| **Webhook** | A callback: another service sends an HTTP request to your URL when an event happens |
+| **RPC** | Remote Procedure Call: calling a named function on another machine |
+| **Idempotent** | Repeating the request has the same effect as doing it once |
+| **Status code** | A three-digit number saying how a request went (200, 404, 500...) |
+| **Serialization** | Converting objects into JSON (or another format) to send them |
+| **Authentication** | Proving who you are |
+| **Authorization** | Deciding what you are allowed to do |
+| **JWT** | A signed token that carries user information |
+| **OAuth 2.0** | A way to let an app access your data without your password |
+| **CORS** | Browser rules about calling an API on a different origin |
+| **Rate limiting** | Capping how many requests a client can make |
+| **Pagination** | Returning big lists in pages |
+| **OpenAPI / Swagger** | A standard file and tools for documenting an API |
 | **Admin panel** | Django's built-in web control room for managing your data |
 | **Superuser** | An account that can do everything in the admin |
 | **ModelAdmin** | A class that customizes how a model looks in the admin |
@@ -2017,10 +2842,11 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] Model relationships: `ForeignKey`, `ManyToManyField`, `OneToOneField`, `on_delete`, `related_name`
 - [x] Aggregation (`aggregate`, `annotate`, `F`) and fixing N+1 with `select_related` / `prefetch_related`
 - [x] The admin panel: superuser, `ModelAdmin`, filters, search, inlines, actions, permissions
+- [x] APIs explained: HTTP, REST, SOAP, GraphQL, gRPC, WebSocket, SSE, webhooks, RPC, authentication, CORS, versioning
+- [x] A first JSON API with `JsonResponse`
 
 ### Coming next
 
-- [ ] APIs explained: what an API is, types of APIs (REST, GraphQL, gRPC, WebSocket, webhooks)
 - [ ] Building REST APIs with Django REST Framework (serializers, views, viewsets, routers)
 - [ ] API authentication (sessions, tokens, JWT) and permissions
 - [ ] Pagination, filtering, searching and API documentation
