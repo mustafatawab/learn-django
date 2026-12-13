@@ -19,10 +19,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 9. [A first taste of the ORM](#a-first-taste-of-the-orm)
 10. [Lesson 4: The Django ORM in depth](#lesson-4-the-django-orm-in-depth)
 11. [Lesson 5: Model relationships](#lesson-5-model-relationships)
-12. [Seeding data (seeders)](#seeding-data-seeders)
-13. [Common errors and fixes](#common-errors-and-fixes)
-14. [Glossary](#glossary)
-15. [Checklist and roadmap](#checklist-and-roadmap)
+12. [Lesson 6: Aggregation and fixing slow queries](#lesson-6-aggregation-and-fixing-slow-queries)
+13. [Seeding data (seeders)](#seeding-data-seeders)
+14. [Common errors and fixes](#common-errors-and-fixes)
+15. [Glossary](#glossary)
+16. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -1248,6 +1249,319 @@ If you use the Django Debug Toolbar, its SQL panel shows the number of queries, 
 
 ---
 
+## Lesson 6: Aggregation and fixing slow queries
+
+Two topics in this lesson:
+
+1. **Aggregation:** asking the database to count, add up and average for you.
+2. **Performance:** fixing the N+1 problem from Lesson 5.
+
+Import the tools once:
+
+```python
+from django.db.models import Count, Avg, Sum, Max, Min, Q, F
+```
+
+### `aggregate()`: one answer for the whole table
+
+It collapses many rows into **one dictionary**.
+
+```python
+Tool.objects.aggregate(Avg("rating"))
+# {'rating__avg': 3.8}
+
+Tool.objects.aggregate(
+    average=Avg("rating"),
+    best=Max("rating"),
+    worst=Min("rating"),
+    total=Count("id"),
+)
+# {'average': 3.8, 'best': 5, 'worst': 1, 'total': 10}
+```
+
+Give each result a name (`average=...`), otherwise Django invents one like `rating__avg`. It works after a filter too:
+
+```python
+Tool.objects.filter(is_active=True).aggregate(avg=Avg("rating"))
+```
+
+`aggregate()` ends the chain: it returns a **dict**, not a QuerySet.
+
+### `annotate()`: an answer for every row
+
+Where `aggregate` gives one answer for everything, `annotate` adds a calculated value to **each row**. This is the "per category" version.
+
+```mermaid
+flowchart LR
+    R1["Many rows"] -->|aggregate| A1["ONE result<br/>a dict"]
+    R2["Many rows"] -->|annotate| A2["Same rows, each with<br/>an extra value"]
+```
+
+```python
+categories = Category.objects.annotate(tool_count=Count("tools"))
+
+for c in categories:
+    print(c.name, c.tool_count)
+```
+
+**What happens (sample data):**
+
+`Tool` table
+
+| id | name | category_id |
+|---|---|---|
+| 1 | Claude | 1 |
+| 2 | ChatGPT | 1 |
+| 3 | Deepseek | 1 |
+| 4 | seedance | 2 |
+
+`Category.objects.annotate(tool_count=Count("tools"))` gives
+
+| id | name | tool_count |
+|---|---|---|
+| 1 | Chat | **3** |
+| 2 | Video | **1** |
+| 3 | Music | **0** |
+
+Categories with no tools still appear, with a count of 0.
+
+`tool_count` becomes a real attribute, so you can **filter and sort by it**:
+
+```python
+Category.objects.annotate(n=Count("tools")).filter(n__gt=1)       # categories with 2+ tools
+Category.objects.annotate(n=Count("tools")).order_by("-n")        # most tools first
+```
+
+**About the name inside `Count()`:** it is the *reverse relationship name*. We set `related_name="tools"`, so it is `Count("tools")`. Without a `related_name`, the query name is the lowercase model name: `Count("tool")`.
+
+#### Counting only some related rows
+
+```python
+Category.objects.annotate(
+    active_tools=Count("tools", filter=Q(tools__is_active=True))
+)
+```
+
+#### Averages per category
+
+```python
+Category.objects.annotate(avg_rating=Avg("tools__rating"))
+```
+
+#### Counting two relations at once: add `distinct=True`
+
+If you count two different relations in one query, rows multiply and the numbers come out too big. Fix it with:
+
+```python
+Tool.objects.annotate(tag_count=Count("tags", distinct=True))
+```
+
+### Grouping with `values()` + `annotate()`
+
+To group rows by a column, call `values()` first:
+
+```python
+Tool.objects.values("category__name").annotate(total=Count("id"))
+# [{'category__name': 'Chat', 'total': 3}, {'category__name': 'Video', 'total': 1}]
+```
+
+Read it as "group by category name, and count each group".
+
+```mermaid
+flowchart LR
+    subgraph Rows
+        T1["Claude - Chat"]
+        T2["ChatGPT - Chat"]
+        T3["Deepseek - Chat"]
+        T4["seedance - Video"]
+    end
+    T1 --> G1["Group: Chat<br/>total = 3"]
+    T2 --> G1
+    T3 --> G1
+    T4 --> G2["Group: Video<br/>total = 1"]
+```
+
+### `F()` expressions: use a column's own value
+
+`F("rating")` means "the current value in the rating column". The calculation happens **inside the database**, which is safer and faster than reading, changing and saving in Python.
+
+```python
+Tool.objects.update(rating=F("rating") + 1)           # add 1 to every rating
+Tool.objects.filter(rating__gt=F("id"))               # compare two columns
+Tool.objects.annotate(double=F("rating") * 2)         # a calculated column
+```
+
+### Showing counts in a page
+
+View:
+
+```python
+def category_list(request):
+    categories = Category.objects.annotate(tool_count=Count("tools")).order_by("-tool_count")
+    return render(request, "categories.html", {"categories": categories})
+```
+
+Template:
+
+```html
+<ul>
+{% for category in categories %}
+    <li>{{ category.name }}: {{ category.tool_count }} tools</li>
+{% endfor %}
+</ul>
+```
+
+The whole page costs one query, because the count is calculated in the database.
+
+### Fixing the N+1 problem
+
+Here is a loop that looks innocent:
+
+```python
+tools = Tool.objects.all()          # 1 query
+for tool in tools:
+    print(tool.category.name)       # +1 query PER tool
+```
+
+With 100 tools that is **101 queries**. Here is the conversation between your view and the database:
+
+```mermaid
+sequenceDiagram
+    participant V as View
+    participant DB as Database
+    Note over V,DB: Without select_related (N+1)
+    V->>DB: Get all tools
+    DB-->>V: tool 1, tool 2, tool 3
+    V->>DB: Get category of tool 1
+    DB-->>V: Chat
+    V->>DB: Get category of tool 2
+    DB-->>V: Chat
+    V->>DB: Get category of tool 3
+    DB-->>V: Video
+    Note over V,DB: With select_related (1 query)
+    V->>DB: Get all tools JOIN categories
+    DB-->>V: tools with their categories
+```
+
+#### Measure it first
+
+In the shell:
+
+```python
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
+with CaptureQueriesContext(connection) as ctx:
+    for tool in Tool.objects.all():
+        tool.category
+
+print(len(ctx))     # number of queries that ran
+```
+
+You can also open the SQL panel in the Django Debug Toolbar on a page.
+
+#### Fix 1: `select_related()` (ForeignKey and OneToOne)
+
+It fetches the related row in the **same query**, using a SQL JOIN.
+
+```python
+Tool.objects.select_related("category")
+```
+
+You can follow chains with underscores: `select_related("category__parent")`.
+
+#### Fix 2: `prefetch_related()` (ManyToMany and reverse ForeignKey)
+
+A JOIN would multiply rows here, so Django runs **two** queries and joins the results in Python.
+
+```python
+Tool.objects.prefetch_related("tags")             # 1 query for tools + 1 for all tags
+Category.objects.prefetch_related("tools")        # reverse: all tools for all categories
+```
+
+#### Which one should I use?
+
+```mermaid
+flowchart TD
+    Q["Need related data in a loop?"] --> A{"What kind of relation?"}
+    A -->|"ForeignKey going forward<br/>or OneToOne"| S["select_related<br/>one JOIN query"]
+    A -->|"ManyToMany<br/>or reverse ForeignKey"| P["prefetch_related<br/>two queries"]
+```
+
+#### Use both together
+
+```python
+tools = (
+    Tool.objects
+    .select_related("category")
+    .prefetch_related("tags")
+    .filter(is_active=True)
+)
+```
+
+That is about 2 queries in total, no matter how many tools there are.
+
+```
+Without optimization (100 tools):          With select_related + prefetch_related:
+
+  1 query    tools                           1 query   tools JOIN categories
+  100 queries each tool's category           1 query   all the tags
+  100 queries each tool's tags               ────────
+  ────────                                   2 queries
+  201 queries
+```
+
+#### Filtering prefetched data with `Prefetch`
+
+```python
+from django.db.models import Prefetch
+
+Category.objects.prefetch_related(
+    Prefetch("tools", queryset=Tool.objects.filter(is_active=True))
+)
+```
+
+#### A gotcha
+
+After you `prefetch_related("tags")`, using `tool.tags.all()` (in code **or** in a template) reuses the loaded data. But calling `tool.tags.filter(...)` or `tool.tags.order_by(...)` makes a **new query** and throws the benefit away. Use `Prefetch(..., queryset=...)` for that instead.
+
+### More habits that save queries
+
+| Instead of | Use | Why |
+|---|---|---|
+| `len(qs)` | `qs.count()` | The database counts, so no rows are loaded |
+| `if qs:` just to check any exist | `qs.exists()` | Stops at the first match |
+| Looping to create rows | `bulk_create()` | One query for many inserts |
+| Looping to change rows | `qs.update()` | One query for many updates |
+| Loading all columns | `.only("name")` or `.values("name")` | Fewer columns |
+
+One exception: if you will loop over the rows anyway, `len(qs)` is fine because the data is loaded once.
+
+### Aggregation and performance cheat sheet
+
+| I want... | Code |
+|---|---|
+| One total or average for the table | `.aggregate(avg=Avg("rating"))` |
+| A count per row | `.annotate(n=Count("tools"))` |
+| Group by a column | `.values("col").annotate(n=Count("id"))` |
+| Count only some related rows | `Count("tools", filter=Q(...))` |
+| Use a column's value in math | `F("rating") + 1` |
+| Fix N+1 (ForeignKey) | `.select_related("category")` |
+| Fix N+1 (ManyToMany or reverse) | `.prefetch_related("tags")` |
+| Filter inside a prefetch | `Prefetch("tools", queryset=...)` |
+
+### Practice
+
+1. Find the average, highest and lowest rating across all tools with one `aggregate()` call.
+2. Annotate each category with its tool count, then show the list on a page, sorted by most tools.
+3. Find the categories that have **no** tools, using `annotate()` and `filter()`.
+4. Group tools by category and count how many are active in each (`filter=Q(...)`).
+5. Measure the query count of your tools list page with and without `select_related("category")` and `prefetch_related("tags")`.
+6. Use `Tool.objects.update(rating=F("rating") + 1)` on a few filtered rows.
+7. Draw a Mermaid diagram of one of your own queries, showing the rows going in and the result coming out.
+
+---
+
 ## Seeding data (seeders)
 
 **Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
@@ -1353,6 +1667,8 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | `render()` error about context | Passed a list instead of a dict | Use `{"name": value}` |
 | Template shows nothing | Key name in the template differs from the dict key | Make them match exactly |
 | `django-admin startapp` put the app in the wrong place | Used `django-admin` instead of `manage.py` | Use `python manage.py startapp <name>` |
+| Counts from `annotate(Count(...))` are too big | Counting two relations in one query multiplies rows | Add `distinct=True` inside `Count()` |
+| Page gets slower as data grows | N+1 queries in a loop or template | Use `select_related` and `prefetch_related` |
 
 ---
 
@@ -1382,6 +1698,11 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **on_delete** | What to do with related rows when the row they point to is deleted |
 | **related_name** | The name used to go backward across a relationship |
 | **N+1 problem** | Running one extra query per row because related data was not fetched together |
+| **Aggregation** | Asking the database for one summary value (count, average, sum...) |
+| **annotate** | Adds a calculated value to every row of a QuerySet |
+| **F expression** | Refers to a column's own value inside a query |
+| **select_related** | Fetches a related row in the same query (JOIN) |
+| **prefetch_related** | Fetches related rows in one extra query and joins them in Python |
 | **QuerySet** | A list-like result of an ORM query (lazy: runs only when needed) |
 | **Lookup** | A double-underscore comparison like `rating__gte=3` |
 | **Q object** | Lets you combine ORM conditions with OR and NOT |
@@ -1412,10 +1733,10 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] Seeding data (management commands, fixtures, Faker)
 - [x] ORM in depth: lookups, `Q` objects, ordering, slicing, create, update, delete, lazy QuerySets
 - [x] Model relationships: `ForeignKey`, `ManyToManyField`, `OneToOneField`, `on_delete`, `related_name`
+- [x] Aggregation (`aggregate`, `annotate`, `F`) and fixing N+1 with `select_related` / `prefetch_related`
 
 ### Coming next
 
-- [ ] ORM aggregation (`Count`, `Avg`) and the N+1 query problem
 - [ ] The admin panel
 - [ ] Static files (CSS, images)
 - [ ] Forms
