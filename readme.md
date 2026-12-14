@@ -23,10 +23,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 13. [Lesson 7: The admin panel](#lesson-7-the-admin-panel)
 14. [Lesson 8: APIs explained, every type](#lesson-8-apis-explained-every-type)
 15. [Lesson 9: Building REST APIs with Django REST Framework](#lesson-9-building-rest-apis-with-django-rest-framework)
-16. [Seeding data (seeders)](#seeding-data-seeders)
-17. [Common errors and fixes](#common-errors-and-fixes)
-18. [Glossary](#glossary)
-19. [Checklist and roadmap](#checklist-and-roadmap)
+16. [Lesson 10: Authentication, permissions, pagination, filtering and docs](#lesson-10-authentication-permissions-pagination-filtering-and-docs)
+17. [Seeding data (seeders)](#seeding-data-seeders)
+18. [Common errors and fixes](#common-errors-and-fixes)
+19. [Glossary](#glossary)
+20. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -3082,6 +3083,520 @@ Anyone can read, but only logged-in users can write. If you log in through the a
 
 ---
 
+## Lesson 10: Authentication, permissions, pagination, filtering and docs
+
+Right now your API lets anyone do anything, and returns every row at once. This lesson fixes both, and makes the API ready for a React or Next.js frontend.
+
+> **Version note:** at the time of writing, the drf-spectacular docs list support for Django 3.2 through 6.0 and Django REST Framework 3.12 through 3.17. For `djangorestframework-simplejwt` and `django-filter` I could not confirm support for Django 6.x. If any of them errors on install or startup, check that package's release notes for the supported Django versions.
+
+### The security checkpoints
+
+Every request passes three gates **before** your view code runs:
+
+```mermaid
+flowchart LR
+    R["Request"] --> A{"1. Authentication<br/>Who are you?"}
+    A -->|"No valid credentials"| E1["401 Unauthorized"]
+    A -->|"Identified (or anonymous)"| P{"2. Permissions<br/>Are you allowed?"}
+    P -->|No| E2["403 Forbidden"]
+    P -->|Yes| T{"3. Throttling<br/>Too many requests?"}
+    T -->|Yes| E3["429 Too Many Requests"]
+    T -->|No| V["Your view runs"]
+```
+
+| Gate | Question | Failure |
+|---|---|---|
+| **Authentication** | Who are you? | `401` |
+| **Permissions** | Are you allowed to do this? | `403` |
+| **Throttling** | Are you asking too often? | `429` |
+
+---
+
+### Part 1: Authentication
+
+#### Pick a method
+
+| Method | How it works | Good for |
+|---|---|---|
+| **Session** | A cookie after logging in (admin, browsable API) | Django-rendered pages |
+| **Token** | A random key stored in the database: `Authorization: Token <key>` | Simple apps, mobile |
+| **JWT** | A signed token: `Authorization: Bearer <access>` | React or Next.js frontends |
+
+For a separate frontend, **JWT with `djangorestframework-simplejwt`** is the most common choice, so this lesson uses it.
+
+```bash
+pipenv install djangorestframework-simplejwt
+```
+
+`settings.py`:
+
+```python
+from datetime import timedelta
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "rest_framework.authentication.SessionAuthentication",   # keeps the browsable API login working
+    ],
+    "DEFAULT_PERMISSION_CLASSES": [
+        "rest_framework.permissions.IsAuthenticatedOrReadOnly",
+    ],
+}
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=15),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=7),
+}
+```
+
+`urls.py` (project or app level):
+
+```python
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+
+urlpatterns = [
+    # ...
+    path("api/token/", TokenObtainPairView.as_view()),
+    path("api/token/refresh/", TokenRefreshView.as_view()),
+]
+```
+
+#### The JWT flow
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend (React)
+    participant API as Django API
+    F->>API: POST /api/token/ with username and password
+    API-->>F: access token + refresh token
+    F->>API: GET /api/tools/ with header Authorization Bearer access
+    API-->>F: 200 OK with data
+    Note over F,API: 15 minutes later the access token expires
+    F->>API: GET /api/tools/ with the old access token
+    API-->>F: 401 Unauthorized
+    F->>API: POST /api/token/refresh/ with the refresh token
+    API-->>F: a new access token
+    F->>API: GET /api/tools/ with the new access token
+    API-->>F: 200 OK with data
+```
+
+A **short-lived access token** limits the damage if it leaks. The **refresh token** keeps users logged in without asking for their password again.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/token/ \
+     -H "Content-Type: application/json" \
+     -d '{"username": "mustafa", "password": "your-password"}'
+
+curl http://127.0.0.1:8000/<your-path>/api/tools/ \
+     -H "Authorization: Bearer <paste the access token>"
+```
+
+**A JWT has three parts**, separated by dots: `header.payload.signature`. The payload is **only encoded, not encrypted**, so anyone can read it. The signature proves it was not changed. Never put secrets in it.
+
+**Frontend note:** where the frontend stores tokens matters. `localStorage` is easy, but any injected script (XSS) can read it. `httpOnly` cookies are safer. This is covered in the React and Next.js lesson.
+
+#### The alternative: DRF's built-in token authentication
+
+Add `"rest_framework.authtoken"` to `INSTALLED_APPS`, run `migrate`, add `rest_framework.authentication.TokenAuthentication` to the authentication classes, and expose `rest_framework.authtoken.views.obtain_auth_token`. You then send `Authorization: Token <key>`. It is simpler, but the token never expires by default.
+
+#### A registration endpoint
+
+```python
+# serializers.py
+from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from rest_framework import serializers
+
+User = get_user_model()
+
+class RegisterSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True)
+
+    class Meta:
+        model = User
+        fields = ["id", "username", "email", "password"]
+
+    def validate_password(self, value):
+        validate_password(value)          # Django's built-in strength rules
+        return value
+
+    def create(self, validated_data):
+        return User.objects.create_user(**validated_data)   # hashes the password
+```
+
+```python
+# views.py
+from rest_framework import generics, permissions
+from rest_framework.views import APIView
+from rest_framework.response import Response
+
+class RegisterView(generics.CreateAPIView):
+    serializer_class = RegisterSerializer
+    permission_classes = [permissions.AllowAny]
+
+
+class MeView(APIView):                    # "who am I?" for the frontend
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        u = request.user
+        return Response({"id": u.id, "username": u.username, "email": u.email})
+```
+
+```mermaid
+flowchart LR
+    A["POST /register/<br/>username, email, password"] --> B["RegisterSerializer<br/>validates the password"]
+    B --> C["create_user<br/>hashes the password"]
+    C --> D[("User table<br/>stores only the hash")]
+    D --> E["201 Created<br/>password never returned"]
+```
+
+Never use `User.objects.create(...)` for passwords, because it stores the plain text. `create_user` hashes it.
+
+---
+
+### Part 2: Permissions
+
+#### Built-in classes
+
+| Class | Who gets in |
+|---|---|
+| `AllowAny` | Everyone |
+| `IsAuthenticated` | Logged-in users |
+| `IsAuthenticatedOrReadOnly` | Everyone can read, only logged-in users can write |
+| `IsAdminUser` | Staff users only |
+| `DjangoModelPermissions` | Uses the add, change and delete permissions from the admin (Lesson 7) |
+
+Set a default in `settings.py` (as above) and override it per view:
+
+```python
+class ToolViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated]
+```
+
+#### Different rules per action
+
+```python
+from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
+
+class ToolViewSet(viewsets.ModelViewSet):
+    def get_permissions(self):
+        if self.action in ["list", "retrieve"]:
+            return [AllowAny()]
+        if self.action == "destroy":
+            return [IsAdminUser()]
+        return [IsAuthenticated()]
+```
+
+#### A custom permission: "only the owner can edit"
+
+First add an owner to your model (then run `makemigrations` and `migrate`):
+
+```python
+from django.conf import settings
+
+class Tool(models.Model):
+    # ...existing fields...
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="tools",
+        null=True,
+        blank=True,
+    )
+```
+
+```python
+# permissions.py
+from rest_framework import permissions
+
+class IsOwnerOrReadOnly(permissions.BasePermission):
+    def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS:     # GET, HEAD, OPTIONS
+            return True
+        return obj.owner == request.user
+```
+
+```python
+class ToolViewSet(viewsets.ModelViewSet):
+    queryset = Tool.objects.select_related("category", "owner").prefetch_related("tags")
+    serializer_class = ToolSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly, IsOwnerOrReadOnly]
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)    # the owner comes from the token, never from the client
+```
+
+In `ToolSerializer`, add `owner = serializers.ReadOnlyField(source="owner.username")` and include `"owner"` in `fields`.
+
+```mermaid
+flowchart TD
+    R["PATCH /api/tools/7/"] --> AU{"Authenticated?"}
+    AU -->|No| X1["401 Unauthorized"]
+    AU -->|Yes| HP{"has_permission<br/>(can use this endpoint?)"}
+    HP -->|No| X2["403 Forbidden"]
+    HP -->|Yes| GO["get_object() loads tool 7"]
+    GO --> HO{"has_object_permission<br/>(is request.user the owner?)"}
+    HO -->|No| X3["403 Forbidden"]
+    HO -->|Yes| OK["Update runs, 200 OK"]
+```
+
+```mermaid
+sequenceDiagram
+    participant B as User B
+    participant API as Django API
+    participant DB as Database
+    B->>API: PATCH /api/tools/7/ with B's token
+    API->>DB: load tool 7 (owner is User A)
+    DB-->>API: tool 7
+    API->>API: owner is not User B
+    API-->>B: 403 Forbidden
+```
+
+**Two kinds of check:**
+
+- `has_permission` runs on every request ("can this user use the endpoint at all?").
+- `has_object_permission` runs when a single object is fetched ("can this user touch **this** row?").
+
+**Security habit:** never trust the client to say who owns something. Set `owner` on the server from `request.user`.
+
+You can also limit what a user sees:
+
+```python
+def get_queryset(self):
+    return Tool.objects.filter(owner=self.request.user)
+```
+
+---
+
+### Part 3: Pagination
+
+```python
+REST_FRAMEWORK = {
+    # ...
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 10,
+}
+```
+
+Responses now look like this:
+
+```json
+{"count": 42, "next": "http://.../api/tools/?page=2", "previous": null, "results": [ ... ]}
+```
+
+```mermaid
+flowchart LR
+    DB[("42 tools")] --> P1["Page 1<br/>tools 1 to 10"]
+    DB --> P2["Page 2<br/>tools 11 to 20"]
+    DB --> P3["Page 3<br/>tools 21 to 30"]
+    DB --> P4["Page 4<br/>tools 31 to 40"]
+    DB --> P5["Page 5<br/>tools 41 to 42"]
+    P1 -->|"next"| P2
+    P2 -->|"next"| P3
+```
+
+| Style | URL | Use it for |
+|---|---|---|
+| `PageNumberPagination` | `?page=2` | Most apps |
+| `LimitOffsetPagination` | `?limit=10&offset=20` | When clients control the window |
+| `CursorPagination` | `?cursor=abc` | Huge or fast-changing data (feeds) |
+
+Let the client choose the page size, with a cap:
+
+```python
+from rest_framework.pagination import PageNumberPagination
+
+class StandardPagination(PageNumberPagination):
+    page_size = 10
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+class ToolViewSet(viewsets.ModelViewSet):
+    pagination_class = StandardPagination
+```
+
+Always give a paginated queryset an **ordering** (`order_by("-created_at")`). Without one, pages can repeat or skip rows.
+
+---
+
+### Part 4: Filtering, searching and ordering
+
+```bash
+pipenv install django-filter
+```
+
+Add `"django_filters"` to `INSTALLED_APPS`.
+
+```python
+from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework import filters
+
+class ToolViewSet(viewsets.ModelViewSet):
+    queryset = Tool.objects.select_related("category").prefetch_related("tags").order_by("-created_at")
+    serializer_class = ToolSerializer
+
+    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
+    filterset_fields = ["is_active", "category", "tags"]
+    search_fields = ["name", "description", "category__name"]
+    ordering_fields = ["rating", "created_at", "name"]
+    ordering = ["-created_at"]
+```
+
+| Feature | Example URL |
+|---|---|
+| **Filter** (exact match) | `/api/tools/?is_active=true&category=1` |
+| **Search** | `/api/tools/?search=cla` |
+| **Order** | `/api/tools/?ordering=-rating` |
+| **All together** | `/api/tools/?category=1&search=cla&ordering=-rating&page=2` |
+
+**Reading a query URL:**
+
+```text
+  /api/tools/?category=1&search=cla&ordering=-rating&page=2
+              └───┬────┘ └───┬───┘ └──────┬──────┘ └──┬──┘
+              filter      search        order       page number
+```
+
+**The order of work on each request:**
+
+```mermaid
+flowchart LR
+    Q["queryset<br/>Tool.objects.all()"] --> F["Filter backend<br/>category=1"]
+    F --> S["SearchFilter<br/>search=cla"]
+    S --> O["OrderingFilter<br/>ordering=-rating"]
+    O --> PG["Pagination<br/>page=2"]
+    PG --> SER["Serializer"]
+    SER --> J["JSON response"]
+```
+
+For ranges and lookups (like `__gte` from Lesson 4), write a `FilterSet`:
+
+```python
+import django_filters
+from .models import Tool
+
+class ToolFilter(django_filters.FilterSet):
+    min_rating = django_filters.NumberFilter(field_name="rating", lookup_expr="gte")
+    max_rating = django_filters.NumberFilter(field_name="rating", lookup_expr="lte")
+    name = django_filters.CharFilter(lookup_expr="icontains")
+
+    class Meta:
+        model = Tool
+        fields = ["is_active", "category", "min_rating", "max_rating", "name"]
+```
+
+```python
+class ToolViewSet(viewsets.ModelViewSet):
+    filterset_class = ToolFilter       # use this instead of filterset_fields
+```
+
+Now `?min_rating=3&name=cl` works. Because the database does the filtering, this also reduces the load on your server.
+
+---
+
+### Part 5: Throttling (rate limiting)
+
+```python
+REST_FRAMEWORK = {
+    # ...
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {"anon": "100/day", "user": "1000/day"},
+}
+```
+
+```mermaid
+flowchart TD
+    R["Request arrives"] --> C["Count this client's<br/>recent requests"]
+    C --> L{"Over the limit?"}
+    L -->|No| OK["Run the view"]
+    L -->|Yes| T["429 Too Many Requests<br/>with Retry-After header"]
+```
+
+Going over the limit returns **`429 Too Many Requests`** with a `Retry-After` header, as described in Lesson 8. Use a stricter limit on login endpoints to slow down password guessing.
+
+---
+
+### Part 6: API documentation with drf-spectacular
+
+```bash
+pipenv install drf-spectacular
+```
+
+```python
+# settings.py
+INSTALLED_APPS = [..., "drf_spectacular"]
+
+REST_FRAMEWORK = {
+    # ...
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Tools API",
+    "DESCRIPTION": "API for tools, categories and tags",
+    "VERSION": "1.0.0",
+}
+```
+
+```python
+# urls.py
+from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
+
+urlpatterns = [
+    # ...
+    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
+    path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema")),
+    path("api/redoc/", SpectacularRedocView.as_view(url_name="schema")),
+]
+```
+
+```mermaid
+flowchart LR
+    C["Your viewsets,<br/>serializers and permissions"] --> SP["drf-spectacular<br/>reads your code"]
+    SP --> OA["OpenAPI schema<br/>/api/schema/"]
+    OA --> SW["Swagger UI<br/>/api/docs/"]
+    OA --> RD["Redoc<br/>/api/redoc/"]
+    OA --> GEN["Generated typed clients<br/>for the frontend"]
+```
+
+Open `/api/docs/` for **Swagger UI**: an interactive page listing every endpoint, its fields and its errors, where you can even send test requests. `/api/schema/` is the raw **OpenAPI** file that your frontend team can use to generate typed API clients.
+
+---
+
+### Cheat sheet
+
+| I want... | Use |
+|---|---|
+| Login for a React or Next.js app | `simplejwt`: `/api/token/` and `/api/token/refresh/` |
+| Logged-in users only | `IsAuthenticated` |
+| Public read, login to write | `IsAuthenticatedOrReadOnly` |
+| Only the owner can edit | A custom `has_object_permission` |
+| Set the owner safely | `perform_create` with `serializer.save(owner=request.user)` |
+| Pages of results | `PAGE_SIZE` + `PageNumberPagination` |
+| `?field=value` filters | `django-filter` (`filterset_fields` or a `FilterSet`) |
+| `?search=` and `?ordering=` | `SearchFilter`, `OrderingFilter` |
+| Rate limits | `DEFAULT_THROTTLE_RATES` |
+| Swagger docs | `drf-spectacular` |
+
+### Practice
+
+1. Install simplejwt, add the token URLs, and log in with `curl`. Copy the access token.
+2. Call a protected endpoint without a token (expect `401`), then with a token (expect `200`).
+3. Build the register endpoint, create a user through the API, and log in as that user.
+4. Switch the default permission to `IsAuthenticatedOrReadOnly` and confirm an anonymous POST fails.
+5. Add the `owner` field and `IsOwnerOrReadOnly`. Create two users and check that user B cannot edit user A's tool (`403`).
+6. Turn on pagination with `PAGE_SIZE = 5` and visit `?page=2`.
+7. Add `django-filter`, search and ordering. Try `?search=`, `?ordering=-rating` and `?min_rating=3`.
+8. Set a low throttle (like `5/minute`), trigger a `429`, then restore it.
+9. Open `/api/docs/` and test an endpoint from Swagger UI.
+10. Draw a Mermaid sequence diagram of a user registering, logging in, creating a tool and failing to edit someone else's tool.
+
+---
+
 ## Seeding data (seeders)
 
 **Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
@@ -3201,7 +3716,13 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | `400` with `"This field is required."` | A required field is missing from the JSON body | Send the field, or make it optional or give it a default |
 | `AttributeError` saying a serializer field might be named incorrectly | A field name in the serializer does not match the model | Fix the field name or the `source=` |
 | The category is ignored on create | The nested `category` is read-only | Send `category_id` instead |
-| Anyone can edit the API | DRF's default permission allows everyone | Set `DEFAULT_PERMISSION_CLASSES` (see Lesson 9 and the next lesson) |
+| Anyone can edit the API | DRF's default permission allows everyone | Set `DEFAULT_PERMISSION_CLASSES` (see Lessons 9 and 10) |
+| `401` with "Given token not valid for any token type" | The access token is expired, wrong, or sent without `Bearer ` | Refresh the token or log in again, and send `Authorization: Bearer <access>` |
+| `403` "You do not have permission to perform this action" | You are logged in but not allowed | Check the permission classes and object ownership |
+| Login fails for a user created in code | `User.objects.create` stored the password as plain text | Use `create_user` or `create_superuser` |
+| `UnorderedObjectListWarning` | Paginating a queryset with no ordering | Add `.order_by(...)` or an `ordering` attribute |
+| `?category=1` filter is ignored | `django_filters` is not installed or not in `INSTALLED_APPS` | Install it, add `"django_filters"`, and set `filter_backends` |
+| `429 Too Many Requests` | You hit the throttle limit | Wait for the `Retry-After` time, or raise the rate in development |
 
 ---
 
@@ -3231,6 +3752,11 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **on_delete** | What to do with related rows when the row they point to is deleted |
 | **related_name** | The name used to go backward across a relationship |
 | **N+1 problem** | Running one extra query per row because related data was not fetched together |
+| **Access token** | A short-lived token that proves who you are on each request |
+| **Refresh token** | A longer-lived token used only to get a new access token |
+| **Permission class** | A rule that decides whether a user may do something |
+| **Filter backend** | A plug-in that applies `?filters`, search or ordering to a queryset |
+| **Swagger UI** | An interactive web page generated from an OpenAPI schema |
 | **DRF (Django REST Framework)** | A toolkit for building web APIs in Django |
 | **Serializer** | Converts model objects to JSON and back, and validates incoming data |
 | **ViewSet** | A class that groups all the actions (list, create, retrieve...) for one resource |
@@ -3304,11 +3830,10 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] APIs explained: HTTP, REST, SOAP, GraphQL, gRPC, WebSocket, SSE, webhooks, RPC, authentication, CORS, versioning
 - [x] A first JSON API with `JsonResponse`
 - [x] REST APIs with Django REST Framework: serializers, validation, `@api_view`, generic views, `ModelViewSet`, routers, `@action`
+- [x] API security and polish: JWT login, registration, permissions (including owner-only), pagination, filtering, search, ordering, throttling, Swagger docs
 
 ### Coming next
 
-- [ ] API authentication (sessions, tokens, JWT) and permissions
-- [ ] Pagination, filtering, searching and API documentation
 - [ ] CORS and connecting a React / Next.js frontend
 - [ ] A complete mini project (a REST API backend for a frontend app)
 - [ ] Testing
