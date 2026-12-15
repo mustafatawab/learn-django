@@ -24,10 +24,11 @@ A beginner-friendly guide to **backend engineering with Django**. No experience 
 14. [Lesson 8: APIs explained, every type](#lesson-8-apis-explained-every-type)
 15. [Lesson 9: Building REST APIs with Django REST Framework](#lesson-9-building-rest-apis-with-django-rest-framework)
 16. [Lesson 10: Authentication, permissions, pagination, filtering and docs](#lesson-10-authentication-permissions-pagination-filtering-and-docs)
-17. [Seeding data (seeders)](#seeding-data-seeders)
-18. [Common errors and fixes](#common-errors-and-fixes)
-19. [Glossary](#glossary)
-20. [Checklist and roadmap](#checklist-and-roadmap)
+17. [Lesson 11: Connecting a React or Next.js frontend](#lesson-11-connecting-a-react-or-nextjs-frontend)
+18. [Seeding data (seeders)](#seeding-data-seeders)
+19. [Common errors and fixes](#common-errors-and-fixes)
+20. [Glossary](#glossary)
+21. [Checklist and roadmap](#checklist-and-roadmap)
 
 ---
 
@@ -3597,6 +3598,448 @@ Open `/api/docs/` for **Swagger UI**: an interactive page listing every endpoint
 
 ---
 
+## Lesson 11: Connecting a React or Next.js frontend
+
+Your Django API runs on one address and your frontend on another. This lesson makes them talk safely.
+
+> **Version notes:** at the time of writing, the `django-cors-headers` package page lists support for Django 4.2 to 6.0, and the current Next.js docs I found are for Next.js 16.x, which needs Node.js 20.9 or newer. If you use a newer Django or different tools, check their release notes.
+
+```mermaid
+flowchart LR
+    B["Browser"] --> N["Next.js or React<br/>http://localhost:3000<br/>pages and UI"]
+    B -->|"calls the API"| D["Django API<br/>http://127.0.0.1:8000<br/>data and rules"]
+    D --> DB[("Database")]
+```
+
+Those are two different **origins**, so the browser blocks the frontend from calling the API until Django says it is allowed. That rule is **CORS**.
+
+---
+
+### Part 1: CORS properly
+
+An **origin** is `scheme + host + port`:
+
+```text
+  http://localhost:3000
+  └─┬─┘  └───┬───┘ └┬─┘
+ scheme    host   port
+```
+
+These are all **different** origins:
+
+| Address | Why it differs |
+|---|---|
+| `http://localhost:3000` | Your frontend |
+| `http://localhost:8000` | Different port (your API) |
+| `https://localhost:3000` | Different scheme |
+| `http://127.0.0.1:3000` | Different host, even though it is the same machine |
+
+**The browser enforces CORS, not Django.** `curl` and server-to-server calls ignore it. It protects the *user's browser*, not your API, so you still need authentication.
+
+#### Simple requests vs preflight
+
+A few plain requests go straight through. But a request with `Content-Type: application/json`, an `Authorization` header, or a method like PUT, PATCH or DELETE triggers a **preflight**: the browser first asks permission with an `OPTIONS` request.
+
+```mermaid
+flowchart TD
+    R["Browser is about to call an API<br/>on a different origin"] --> Q{"Plain GET, HEAD or POST<br/>with only basic headers<br/>and a form content type?"}
+    Q -->|Yes| S["Simple request:<br/>sent straight away"]
+    Q -->|"No: JSON body, Authorization<br/>header, PUT, PATCH or DELETE"| P["Preflight:<br/>OPTIONS request first"]
+    P --> A{"Server allows<br/>origin, method and headers?"}
+    A -->|Yes| REAL["Browser sends the real request"]
+    A -->|No| BLOCK["Request blocked<br/>CORS error in the console"]
+```
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (localhost:3000)
+    participant D as Django (127.0.0.1:8000)
+    B->>D: OPTIONS /api/tools/ (Origin, requested method and headers)
+    D-->>B: 204 with Access-Control-Allow-Origin, Methods and Headers
+    Note over B: Browser checks the answer
+    B->>D: POST /api/tools/ with JSON body and Authorization header
+    D-->>B: 201 Created with Access-Control-Allow-Origin
+```
+
+Almost every call from a JWT-based frontend is preflighted, so this must work.
+
+---
+
+### Part 2: Configure Django with `django-cors-headers`
+
+```bash
+pipenv install django-cors-headers
+```
+
+```python
+# settings.py
+INSTALLED_APPS = [
+    # ...
+    "corsheaders",          # keep the trailing comma
+    "rest_framework",
+    # ...
+]
+
+MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",      # as high as possible
+    "django.middleware.security.SecurityMiddleware",
+    # ...the rest, including CommonMiddleware...
+]
+
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+```
+
+```mermaid
+flowchart LR
+    REQ["Incoming request"] --> C["CorsMiddleware<br/>(first in the list)"]
+    C -->|"OPTIONS preflight"| ANS["Answers immediately<br/>with the CORS headers"]
+    C -->|"real request"| M["Other middleware<br/>CommonMiddleware, auth..."]
+    M --> V["Your view"]
+    V --> C2["CorsMiddleware adds<br/>CORS headers to the response"]
+    C2 --> OUT["Response to the browser"]
+```
+
+`CorsMiddleware` must sit **high in the list**, above any middleware that can create responses (like `CommonMiddleware` or WhiteNoise). Otherwise those responses go out without CORS headers.
+
+Rules for origins:
+
+- Include the **scheme** (`http://`) and **no trailing slash**.
+- Never use `CORS_ALLOW_ALL_ORIGINS = True` outside quick experiments.
+- The default allowed headers already include `authorization` and `content-type`, so you do not need to list them.
+- In production, read the list from an environment variable so you can change it without editing code.
+
+---
+
+### Part 3: Create the frontend
+
+For Next.js:
+
+```bash
+npx create-next-app@latest my-app --yes
+cd my-app
+npm run dev
+```
+
+Use the **App Router** and TypeScript. Open http://localhost:3000. For plain React, use Vite (`npm create vite@latest`); the `fetch` code below is the same.
+
+Keep the API address in an environment file, `.env.local`:
+
+```text
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+```
+
+`NEXT_PUBLIC_` variables are **visible in the browser**, so never put secrets there. (In Vite the prefix is `VITE_`.) Restart the dev server after changing `.env.local`.
+
+API paths below are written as `/api/tools/`. If your API lives under `/playground/api/...`, adjust the paths.
+
+---
+
+### Part 4: Reading data
+
+#### In a client component (runs in the browser)
+
+```tsx
+"use client";
+import { useEffect, useState } from "react";
+
+type Tool = { id: number; name: string; rating: number; category: { id: number; name: string } | null };
+type Page<T> = { count: number; next: string | null; previous: string | null; results: T[] };
+
+export default function ToolsPage() {
+  const [tools, setTools] = useState<Tool[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/tools/`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<Page<Tool>>;
+      })
+      .then((data) => setTools(data.results))      // Lesson 10: paginated, so use .results
+      .catch(() => setError("Could not load tools."))
+      .finally(() => setLoading(false));
+  }, []);
+
+  if (loading) return <p>Loading...</p>;
+  if (error) return <p>{error}</p>;
+  return (
+    <ul>
+      {tools.map((t) => (
+        <li key={t.id}>{t.name} ({t.category?.name ?? "no category"})</li>
+      ))}
+    </ul>
+  );
+}
+```
+
+**`fetch` does not throw on 404 or 500.** It only fails on network errors. Always check `res.ok`.
+
+#### In a server component (runs on the Next.js server)
+
+```tsx
+export default async function Page() {
+  const res = await fetch(`${process.env.API_URL}/api/tools/`, { cache: "no-store" });
+  if (!res.ok) throw new Error("Failed to load tools");
+  const data = await res.json();
+  return <ul>{data.results.map((t: any) => <li key={t.id}>{t.name}</li>)}</ul>;
+}
+```
+
+Put `API_URL=http://127.0.0.1:8000` in `.env.local` (without `NEXT_PUBLIC_`).
+
+```mermaid
+flowchart TD
+    subgraph CC["Client component"]
+        B1["Browser"] -->|"fetch: cross-origin"| D1["Django"]
+        N1["CORS rules apply"]
+    end
+    subgraph SC["Server component"]
+        B2["Browser"] --> NX["Next.js server"]
+        NX -->|"fetch: server to server"| D2["Django"]
+        N2["No CORS check"]
+    end
+```
+
+CORS only matters for requests **made by the browser**. A server-to-server call from Next.js is not checked.
+
+---
+
+### Part 5: Login and a fetch wrapper that refreshes tokens
+
+This version keeps tokens in `localStorage`, which is easy for learning. Safer options are in Part 6. It assumes the token URLs are at the project level (`/api/token/`).
+
+```ts
+// lib/api.ts
+const API = process.env.NEXT_PUBLIC_API_URL!;
+
+export class ApiError extends Error {
+  constructor(public status: number, public data: unknown) {
+    super(`API error ${status}`);
+  }
+}
+
+export async function login(username: string, password: string) {
+  const res = await fetch(`${API}/api/token/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
+  const { access, refresh } = await res.json();
+  localStorage.setItem("access", access);
+  localStorage.setItem("refresh", refresh);
+}
+
+async function refreshAccess(): Promise<string | null> {
+  const refresh = localStorage.getItem("refresh");
+  if (!refresh) return null;
+  const res = await fetch(`${API}/api/token/refresh/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh }),
+  });
+  if (!res.ok) {
+    localStorage.removeItem("access");
+    localStorage.removeItem("refresh");
+    return null;                                   // logged out: send the user to /login
+  }
+  const { access } = await res.json();
+  localStorage.setItem("access", access);
+  return access;
+}
+
+export async function apiFetch(path: string, options: RequestInit = {}) {
+  const send = (token: string | null) =>
+    fetch(`${API}${path}`, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+  let res = await send(localStorage.getItem("access"));
+  if (res.status === 401) {                        // access token expired
+    const newToken = await refreshAccess();
+    if (newToken) res = await send(newToken);      // retry once
+  }
+  if (!res.ok) throw new ApiError(res.status, await res.json().catch(() => null));
+  return res.status === 204 ? null : res.json();
+}
+```
+
+This is exactly the JWT flow from Lesson 10, automated:
+
+```mermaid
+flowchart TD
+    A["apiFetch('/api/tools/')"] --> B["Send request with<br/>Authorization: Bearer access"]
+    B --> C{"Status?"}
+    C -->|"2xx"| OK["Return the JSON"]
+    C -->|"401"| R["POST /api/token/refresh/<br/>with the refresh token"]
+    R --> R2{"Refresh worked?"}
+    R2 -->|Yes| RETRY["Save the new access token<br/>and retry the request once"]
+    R2 -->|No| OUT["Clear tokens<br/>redirect to /login"]
+    RETRY --> OK
+    C -->|"400, 403, 404, 500"| ERR["Throw ApiError<br/>with status and JSON body"]
+```
+
+#### Creating data and showing DRF's validation errors
+
+```tsx
+const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
+
+async function addTool(e: React.FormEvent<HTMLFormElement>) {
+  e.preventDefault();
+  const form = new FormData(e.currentTarget);
+  try {
+    const tool = await apiFetch("/api/tools/", {
+      method: "POST",
+      body: JSON.stringify({ name: form.get("name"), rating: Number(form.get("rating")) }),
+    });
+    setTools((prev) => [tool, ...prev]);
+    setFieldErrors({});
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 400) {
+      setFieldErrors(err.data as Record<string, string[]>);   // e.g. {"rating": ["Rating must be..."]}
+    } else if (err instanceof ApiError && err.status === 401) {
+      // not logged in: redirect to /login
+    }
+  }
+}
+```
+
+Show `fieldErrors.name?.[0]` under each input. The `{"field": ["message"]}` shape is exactly what DRF's serializer returned in Lesson 9.
+
+---
+
+### Part 6: Where to keep tokens
+
+| Option | Pros | Cons |
+|---|---|---|
+| `localStorage` | Easy, survives a refresh | Any injected script (XSS) can read it |
+| In memory only (a variable) | Safer from XSS | Lost on page refresh |
+| **`httpOnly` cookie** | JavaScript cannot read it | Needs CSRF thought and more setup |
+
+A good production pattern with Next.js: the browser talks only to **Next.js**, and Next.js talks to Django. Your Next.js server keeps the tokens in `httpOnly` cookies.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant N as Next.js server
+    participant D as Django API
+    B->>N: POST /api/login with username and password
+    N->>D: POST /api/token/
+    D-->>N: access and refresh tokens
+    N-->>B: Set-Cookie httpOnly (tokens never visible to JavaScript)
+    B->>N: GET /dashboard (cookie sent automatically)
+    N->>D: GET /api/tools/ with Authorization Bearer from the cookie
+    D-->>N: JSON data
+    N-->>B: Rendered page
+```
+
+```ts
+// app/api/login/route.ts  (runs on the Next.js server)
+import { cookies } from "next/headers";
+
+export async function POST(request: Request) {
+  const body = await request.json();
+  const res = await fetch(`${process.env.API_URL}/api/token/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) return Response.json({ detail: "Invalid credentials" }, { status: 401 });
+
+  const { access, refresh } = await res.json();
+  const store = await cookies();
+  store.set("access", access, { httpOnly: true, secure: true, sameSite: "lax", path: "/" });
+  store.set("refresh", refresh, { httpOnly: true, secure: true, sameSite: "lax", path: "/" });
+  return Response.json({ ok: true });
+}
+```
+
+A bonus: if the browser only talks to the same origin as Next.js, **CORS is not needed at all**. You can get the same effect in development with a proxy rewrite:
+
+```ts
+// next.config.ts
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  skipTrailingSlashRedirect: true,       // Django URLs end with /, do not let Next strip it
+  async rewrites() {
+    return [{ source: "/backend/:path*", destination: "http://127.0.0.1:8000/:path*" }];
+  },
+};
+export default nextConfig;
+```
+
+Now the browser calls `/backend/api/tools/` on port 3000, and Next.js forwards it to Django.
+
+Using cookies directly between two origins is also possible. You would need `credentials: "include"` in `fetch`, `CORS_ALLOW_CREDENTIALS = True`, an explicit origin list (no wildcard) and CSRF settings. It is more fiddly, so the Next.js approach above is usually simpler.
+
+---
+
+### Part 7: Debugging CORS
+
+Open the browser's **Network tab** and **Console**, and follow this flow:
+
+```mermaid
+flowchart TD
+    S["Request fails in the browser"] --> Q1{"Does it work with curl<br/>or in Swagger or Postman?"}
+    Q1 -->|"No"| F1["Not a CORS problem:<br/>fix the API, URL or auth first"]
+    Q1 -->|"Yes"| Q2{"Is the Origin exactly in<br/>CORS_ALLOWED_ORIGINS?<br/>scheme, host and port"}
+    Q2 -->|"No"| F2["Add it, with http:// and no trailing slash,<br/>then restart Django"]
+    Q2 -->|"Yes"| Q3{"Is CorsMiddleware<br/>near the top of MIDDLEWARE?"}
+    Q3 -->|"No"| F3["Move it above CommonMiddleware"]
+    Q3 -->|"Yes"| Q4{"Does the OPTIONS request<br/>redirect (301 or 308)?"}
+    Q4 -->|"Yes"| F4["Use the trailing slash in the URL<br/>and set skipTrailingSlashRedirect if proxying"]
+    Q4 -->|"No"| F5["Check the Django terminal for a 500:<br/>a server error can look like a CORS error"]
+```
+
+| Symptom | Usual cause | Fix |
+|---|---|---|
+| "No 'Access-Control-Allow-Origin' header" | Origin not in `CORS_ALLOWED_ORIGINS`, or middleware missing | Add the exact origin and restart Django |
+| Works in `curl`, fails in the browser | CORS is a browser-only rule | Fix Django's CORS settings |
+| Preflight fails or redirects | The URL lacks the trailing `/` and Django redirected | Always use the trailing slash (`/api/tools/`) |
+| A CORS error hides the real error | A `500` on the server can look like a CORS failure | Read the Django terminal log and the Network tab |
+| Wildcard with cookies is rejected | Browsers forbid `*` together with credentials | List the exact origins |
+| Mixed content blocked | An HTTPS page is calling an HTTP API | Use HTTPS on both |
+| Origin added but still blocked | Trailing slash or missing `http://` in the setting | Use `http://localhost:3000` exactly |
+
+---
+
+### Cheat sheet
+
+| I want... | Do this |
+|---|---|
+| The browser to call my API | `django-cors-headers` + `CORS_ALLOWED_ORIGINS` |
+| Fetch data in a page | Client `fetch` in `useEffect`, or a server component |
+| Know if a call failed | Check `res.ok` (fetch does not throw on 4xx or 5xx) |
+| Log in | `POST /api/token/`, store the tokens |
+| Stay logged in | On `401`, call `/api/token/refresh/` and retry |
+| Show form errors | Read DRF's `{"field": ["message"]}` JSON on a `400` |
+| Safer token storage | `httpOnly` cookies set by Next.js |
+| Avoid CORS in development | Proxy through Next.js `rewrites` |
+
+### Practice
+
+1. Install `django-cors-headers` and set the middleware and origins.
+2. Create a Next.js app and list tools from your API (remember `.results`).
+3. Remove the origin from `CORS_ALLOWED_ORIGINS`, watch the error in the console, then fix it.
+4. Build a login form that calls `/api/token/` and stores the tokens.
+5. Add the `apiFetch` wrapper and create a tool from a form, showing field errors from a `400`.
+6. Set the access token lifetime to 1 minute, wait, and watch the automatic refresh in the Network tab.
+7. Show a "Not logged in" message when a request returns `401` and the refresh fails.
+8. Build a server component that lists tools, and notice it needs no CORS setup.
+9. (Stretch) Switch to the `rewrites` proxy and call `/backend/api/tools/` from the browser.
+10. Draw a Mermaid sequence diagram of your own login, list and create flow, from the browser to the database.
+
+---
+
 ## Seeding data (seeders)
 
 **Seeding** means filling your database with starter or fake data, so you do not have to type it in by hand every time. If you have used Laravel or Rails, you may know "seeders" from there. Django has **no built-in command called seeder**, but it has several equivalents.
@@ -3723,6 +4166,11 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | `UnorderedObjectListWarning` | Paginating a queryset with no ordering | Add `.order_by(...)` or an `ordering` attribute |
 | `?category=1` filter is ignored | `django_filters` is not installed or not in `INSTALLED_APPS` | Install it, add `"django_filters"`, and set `filter_backends` |
 | `429 Too Many Requests` | You hit the throttle limit | Wait for the `Retry-After` time, or raise the rate in development |
+| Preflight (`OPTIONS`) request redirects with `301` or `308` | The URL is missing its trailing slash | Use `/api/tools/`, and set `skipTrailingSlashRedirect` if proxying through Next.js |
+| `fetch` did not throw, but the data is an error | `fetch` only fails on network errors, not on 4xx or 5xx | Check `res.ok` or `res.status` |
+| `process.env.NEXT_PUBLIC_API_URL` is `undefined` | Missing from `.env.local`, or the dev server was not restarted | Add it, then restart `npm run dev` |
+| `ModuleNotFoundError: No module named 'corsheaders'` | Not installed, or a missing comma in `INSTALLED_APPS` | Install `django-cors-headers` and check the commas |
+| The list shows nothing in React | The API is paginated, so the array is in `data.results` | Use `data.results` |
 
 ---
 
@@ -3752,6 +4200,11 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 | **on_delete** | What to do with related rows when the row they point to is deleted |
 | **related_name** | The name used to go backward across a relationship |
 | **N+1 problem** | Running one extra query per row because related data was not fetched together |
+| **Origin** | The scheme, host and port of a web address (for example `http://localhost:3000`) |
+| **Preflight** | An `OPTIONS` request the browser sends first to ask a server if a cross-origin request is allowed |
+| **httpOnly cookie** | A cookie that JavaScript cannot read, which makes it safer for tokens |
+| **Proxy / rewrite** | Forwarding a request from one server to another so the browser stays on one origin |
+| **Environment variable** | A setting kept outside the code, such as an API address (`NEXT_PUBLIC_API_URL`) |
 | **Access token** | A short-lived token that proves who you are on each request |
 | **Refresh token** | A longer-lived token used only to get a new access token |
 | **Permission class** | A rule that decides whether a user may do something |
@@ -3831,10 +4284,10 @@ Put this inside a management command to get a repeatable "fill with 50 fake rows
 - [x] A first JSON API with `JsonResponse`
 - [x] REST APIs with Django REST Framework: serializers, validation, `@api_view`, generic views, `ModelViewSet`, routers, `@action`
 - [x] API security and polish: JWT login, registration, permissions (including owner-only), pagination, filtering, search, ordering, throttling, Swagger docs
+- [x] Frontend integration: CORS, preflight, `django-cors-headers`, `fetch` from React / Next.js, login with token refresh, safer token storage, proxying
 
 ### Coming next
 
-- [ ] CORS and connecting a React / Next.js frontend
 - [ ] A complete mini project (a REST API backend for a frontend app)
 - [ ] Testing
 - [ ] Deployment
